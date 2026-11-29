@@ -1,6 +1,43 @@
 //! Writing [`Block`]s out as Markdown, to show, or as plain text, to send alongside HTML.
 
+use std::ops::Range;
+
 use crate::dom::{Block, Inline, Style};
+
+/// Where colored text starts, followed by its color as six hex digits, and where it ends. Text
+/// never has these noncharacters ([`crate::dom`] drops them), and Markdown reads neither, so
+/// they mark colored text through quotes and lists until [`colored`] takes them out.
+const OPEN: char = '\u{fdd0}';
+const CLOSE: char = '\u{fdd1}';
+const CLOSE_TEXT: &str = "\u{fdd1}";
+pub(crate) const MARKERS: [char; 2] = [OPEN, CLOSE];
+
+/// [`markdown`], and the byte ranges of it in a color (`#rrggbb`), in order. Ranges don't
+/// overlap: text in a color inside another is only in its own.
+pub(crate) fn colored(blocks: &[Block]) -> (String, Vec<(Range<usize>, String)>) {
+    let marked = markdown(blocks);
+    let mut out = String::with_capacity(marked.len());
+    let mut colors = Vec::new();
+    let mut open: Vec<String> = Vec::new();
+    let mut from = 0;
+    let mut chars = marked.chars();
+    while let Some(c) = chars.next() {
+        if !MARKERS.contains(&c) {
+            out.push(c);
+            continue;
+        }
+        if let Some(color) = open.last().filter(|_| from < out.len()) {
+            colors.push((from..out.len(), color.clone()));
+        }
+        if c == OPEN {
+            open.push(format!("#{}", chars.by_ref().take(6).collect::<String>()));
+        } else {
+            open.pop();
+        }
+        from = out.len();
+    }
+    (out, colors)
+}
 
 /// `blocks` as `CommonMark` (with GFM tables and strikethrough). Text is escaped, so nothing in it
 /// reads as Markdown or HTML.
@@ -113,21 +150,28 @@ fn md_inlines(inlines: &[Inline], one_line: bool) -> String {
                 out.extend([ticks.as_str(), pad, code.as_str(), pad, ticks.as_str()]);
             }
             Inline::Styled(style, inner) => {
-                let marker = match style {
-                    Style::Bold => "**",
-                    Style::Italic => "*",
-                    Style::Strike => "~~",
+                let color;
+                let (open, close) = match style {
+                    Style::Bold => ("**", "**"),
+                    Style::Italic => ("*", "*"),
+                    Style::Strike => ("~~", "~~"),
+                    Style::Color([r, g, b]) => {
+                        color = format!("{OPEN}{r:02x}{g:02x}{b:02x}");
+                        (color.as_str(), CLOSE_TEXT)
+                    }
                 };
-                // A delimiter next to a space doesn't open or close emphasis: keep spaces outside.
+                // A delimiter next to a space doesn't open or close emphasis: keep spaces outside,
+                // and outside color markers so emphasis around them sees them.
                 let content = md_inlines(inner, one_line);
                 let start = content.len() - content.trim_start().len();
                 let trimmed = content.trim();
-                if trimmed.is_empty() || trimmed.ends_with('\\') {
+                let ends_escaped = trimmed.trim_end_matches(MARKERS).ends_with('\\');
+                if trimmed.is_empty() || (ends_escaped && !matches!(style, Style::Color(_))) {
                     out.push_str(&content);
                     continue;
                 }
                 out.push_str(&content[..start]);
-                out.extend([marker, trimmed, marker]);
+                out.extend([open, trimmed, close]);
                 out.push_str(&content[start + trimmed.len()..]);
             }
             Inline::Image { src, alt } => {
@@ -163,15 +207,19 @@ fn angle_url(url: &str) -> String {
             '>' => out.push_str("%3E"),
             ' ' => out.push_str("%20"),
             '\n' | '\r' => {}
+            // What marks colored text, as UTF-8.
+            '\u{fdd0}' => out.push_str("%EF%B7%90"),
+            '\u{fdd1}' => out.push_str("%EF%B7%91"),
             c => out.push(c),
         }
     }
     out
 }
 
-/// Backslash-escapes what Markdown or HTML would read in `text`.
+/// Backslash-escapes what Markdown or HTML would read in `text`, and drops what marks colored
+/// text, as a link's address shown as its text can have it.
 fn escape(text: &str, out: &mut String) {
-    for c in text.chars() {
+    for c in text.chars().filter(|c| !MARKERS.contains(c)) {
         if matches!(
             c,
             '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '|' | '~' | '&' | '#' | '!'
@@ -189,20 +237,47 @@ fn escape_line_starts(text: &str) -> String {
         if i > 0 {
             out.push('\n');
         }
-        let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        let after = line.get(digits..).unwrap_or_default();
+        // Color markers go before the escape, as the text they color reads without them.
+        let marks = marks_len(line);
+        out.push_str(&line[..marks]);
+        let line = &line[marks..];
+        // The leading digits, through any markers among them, as a color can start or end there.
+        let (mut at, mut digits) = (0, 0);
+        while let Some(c) = line[at..].chars().next() {
+            if c.is_ascii_digit() {
+                (at, digits) = (at + 1, digits + 1);
+            } else if MARKERS.contains(&c) && digits > 0 {
+                at += marks_len(&line[at..]);
+            } else {
+                break;
+            }
+        }
         if line.starts_with(['-', '+', '=']) {
             out.push('\\');
             out.push_str(line);
-        } else if digits > 0 && after.starts_with(['.', ')']) {
-            out.push_str(&line[..digits]);
+        } else if digits > 0 && line[at..].starts_with(['.', ')']) {
+            out.push_str(&line[..at]);
             out.push('\\');
-            out.push_str(after);
+            out.push_str(&line[at..]);
         } else {
             out.push_str(line);
         }
     }
     out
+}
+
+/// How long the color markers starting `text` are.
+fn marks_len(text: &str) -> usize {
+    let mut rest = text;
+    loop {
+        if let Some(r) = rest.strip_prefix(CLOSE) {
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix(OPEN) {
+            rest = r.get(6..).unwrap_or_default();
+        } else {
+            return text.len() - rest.len();
+        }
+    }
 }
 
 fn prefix_lines(text: &str, prefix: &str, empty: &str) -> String {

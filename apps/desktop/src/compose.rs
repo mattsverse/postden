@@ -75,6 +75,8 @@ pub(crate) struct Suggestions {
 #[derive(Default)]
 pub(crate) struct Preview {
     pub(crate) markdown: String,
+    /// The byte ranges of `markdown` in a color, and their color (`#rrggbb`).
+    pub(crate) colors: Vec<(std::ops::Range<usize>, String)>,
     /// The pictures of its images, by `cid:` source.
     pub(crate) pictures: HashMap<String, Image>,
     /// The width each image is sent at, by `cid:` source, when the signature sets it.
@@ -85,8 +87,11 @@ impl Preview {
     /// How `signature` looks, its pictures decoded by `images`, if there's a cache.
     pub(crate) fn of(signature: &Signature, images: Option<&ImageCache>) -> Self {
         let source = |cid: &str| format!("cid:{cid}");
+        let postden_html::ColoredMarkdown { markdown, colors } =
+            postden_html::to_preview_markdown(&signature.html);
         Self {
-            markdown: postden_html::to_markdown_with_cid_images(&signature.html),
+            markdown,
+            colors,
             pictures: images.map_or_else(HashMap::new, |cache| {
                 signature
                     .images
