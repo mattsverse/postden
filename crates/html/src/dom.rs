@@ -41,7 +41,7 @@ pub(crate) enum Inline {
     /// A link to a URL with a safe scheme.
     Link(String, Vec<Self>),
     /// An image sent with the message (`src="cid:…"`): its source and alt text. Only read when
-    /// asked for ([`parse_keeping_cid_images`]); otherwise images are their alt text.
+    /// asked for ([`parse_for_preview`]); otherwise images are their alt text.
     Image {
         src: String,
         alt: String,
@@ -53,6 +53,8 @@ pub(crate) enum Style {
     Bold,
     Italic,
     Strike,
+    /// Text in a color, `[r, g, b]`. Only read when asked for ([`parse_for_preview`]).
+    Color([u8; 3]),
 }
 
 /// Reads `html`, a whole document or a fragment.
@@ -60,14 +62,17 @@ pub(crate) fn parse(html: &str) -> Vec<Block> {
     read(html, false)
 }
 
-/// [`parse`], keeping images sent with the message (`src="cid:…"`) as [`Inline::Image`].
-pub(crate) fn parse_keeping_cid_images(html: &str) -> Vec<Block> {
+/// [`parse`] for a preview of what's being written: images sent with the message
+/// (`src="cid:…"`) stay [`Inline::Image`], and text keeps its color ([`Style::Color`]).
+pub(crate) fn parse_for_preview(html: &str) -> Vec<Block> {
     read(html, true)
 }
 
-fn read(html: &str, cid_images: bool) -> Vec<Block> {
-    let document = Html::parse_document(html);
-    let mut builder = Builder::new(cid_images);
+fn read(html: &str, preview: bool) -> Vec<Block> {
+    // The Markdown marks colored text with these, so text never has them.
+    let html = html.replace(crate::render::MARKERS, "");
+    let document = Html::parse_document(&html);
+    let mut builder = Builder::new(preview);
     builder.children(document.tree.root());
     builder.finish()
 }
@@ -184,6 +189,48 @@ fn style_of(element: &scraper::node::Element) -> Vec<Style> {
     styles
 }
 
+/// The text color an element's `style` attribute, or `<font color>`, gives.
+fn text_color(element: &scraper::node::Element) -> Option<[u8; 3]> {
+    let style = element
+        .attr("style")
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    // As in CSS, the last declaration wins, and the last `!important` one over the others.
+    let colors = || {
+        style
+            .split(';')
+            .filter_map(|d| d.split_once(':'))
+            .filter(|(property, _)| *property == "color")
+            .map(|(_, value)| value)
+    };
+    let color = colors()
+        .rfind(|value| value.ends_with("!important"))
+        .or_else(|| colors().next_back())
+        .and_then(|value| hex_color(value.trim_end_matches("!important")));
+    let font = element.attr("color").filter(|_| element.name() == "font");
+    color.or_else(|| font.and_then(hex_color))
+}
+
+/// `#rgb` or `#rrggbb` as `[r, g, b]`.
+pub(crate) fn hex_color(value: &str) -> Option<[u8; 3]> {
+    let hex = value.trim().strip_prefix('#')?;
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let channel = |at: usize, len: usize| {
+        let v = u8::from_str_radix(hex.get(at..at + len)?, 16).ok()?;
+        Some(if len == 1 { v * 17 } else { v })
+    };
+    match hex.len() {
+        3 => Some([channel(0, 1)?, channel(1, 1)?, channel(2, 1)?]),
+        6 => Some([channel(0, 2)?, channel(2, 2)?, channel(4, 2)?]),
+        _ => None,
+    }
+}
+
 /// An inline element open around the text being read.
 #[derive(Debug)]
 enum Wrap {
@@ -197,24 +244,46 @@ struct Builder {
     blocks: Vec<Block>,
     /// The paragraph being read: its own inlines first, then those of each open inline element.
     open: Vec<(Option<Wrap>, Vec<Inline>)>,
-    /// Images sent with the message are kept as [`Inline::Image`].
-    cid_images: bool,
+    /// Reading for a preview ([`parse_for_preview`]): images sent with the message are kept
+    /// as [`Inline::Image`], and text colors as [`Style::Color`].
+    preview: bool,
 }
 
 impl Builder {
-    fn new(cid_images: bool) -> Self {
+    fn new(preview: bool) -> Self {
         Self {
             blocks: Vec::new(),
             open: vec![(None, Vec::new())],
-            cid_images,
+            preview,
         }
     }
 
     /// The blocks inside `node`, read the same way.
     fn blocks_of(&self, node: NodeRef<'_, Node>) -> Vec<Block> {
-        let mut builder = Self::new(self.cid_images);
+        let mut builder = self.nested();
         builder.children(node);
         builder.finish()
+    }
+
+    /// The blocks of `node` itself, as a list item or a table cell, read the same way.
+    fn blocks_in(&self, node: NodeRef<'_, Node>) -> Vec<Block> {
+        let mut builder = self.nested();
+        builder.node(node);
+        builder.finish()
+    }
+
+    /// A builder for what's nested in the element being read, in the text colors open around it.
+    fn nested(&self) -> Self {
+        let mut builder = Self::new(self.preview);
+        builder
+            .open
+            .extend(self.open.iter().filter_map(|(wrap, _)| match wrap {
+                Some(Wrap::Styled(color @ Style::Color(_))) => {
+                    Some((Some(Wrap::Styled(*color)), Vec::new()))
+                }
+                _ => None,
+            }));
+        builder
     }
 
     fn finish(mut self) -> Vec<Block> {
@@ -269,6 +338,11 @@ impl Builder {
     fn wrapped(&mut self, node: NodeRef<'_, Node>, wrap: Wrap) {
         self.open.push((Some(wrap), Vec::new()));
         self.children(node);
+        self.close();
+    }
+
+    /// Closes the innermost inline element open.
+    fn close(&mut self) {
         if let Some((Some(wrap), inlines)) = self.open.pop() {
             self.push(match wrap {
                 Wrap::Styled(style) => Inline::Styled(style, inlines),
@@ -282,10 +356,23 @@ impl Builder {
         if SKIPPED.contains(&name) || is_hidden(element) {
             return;
         }
+        // Any element can color its text, whatever else it does.
+        let color = text_color(element).filter(|_| self.preview);
+        if let Some(color) = color {
+            self.open_color(color);
+        }
+        self.read_element(node, element);
+        if color.is_some() {
+            self.close();
+        }
+    }
+
+    fn read_element(&mut self, node: NodeRef<'_, Node>, element: &scraper::node::Element) {
+        let name = element.name();
         match name {
             "br" => self.push(Inline::Break),
             "hr" => self.block(Block::Rule),
-            "img" if self.cid_images && element.attr("src").is_some_and(is_cid) => {
+            "img" if self.preview && element.attr("src").is_some_and(is_cid) => {
                 self.push(Inline::Image {
                     src: element.attr("src").unwrap_or_default().trim().to_owned(),
                     alt: collapse(element.attr("alt").unwrap_or_default().trim()),
@@ -349,12 +436,7 @@ impl Builder {
                 }
                 self.children(node);
                 for _ in &styles {
-                    if let Some((Some(wrap), inlines)) = self.open.pop() {
-                        self.push(match wrap {
-                            Wrap::Styled(style) => Inline::Styled(style, inlines),
-                            Wrap::Link(href) => Inline::Link(href, inlines),
-                        });
-                    }
+                    self.close();
                 }
                 if paragraph {
                     self.flush();
@@ -365,18 +447,18 @@ impl Builder {
 
     fn list(&mut self, node: NodeRef<'_, Node>, ordered: bool, start: Option<&str>) {
         let mut items: Vec<Vec<Block>> = Vec::new();
-        let mut loose = Self::new(self.cid_images);
+        let mut loose = self.nested();
         for child in node.children() {
             let item = child
                 .value()
                 .as_element()
                 .filter(|e| e.name() == "li" && !is_hidden(e));
             if item.is_some() {
-                let stray = std::mem::replace(&mut loose, Self::new(self.cid_images)).finish();
+                let stray = std::mem::replace(&mut loose, self.nested()).finish();
                 if !stray.is_empty() {
                     items.push(stray);
                 }
-                items.push(self.blocks_of(child));
+                items.push(self.blocks_in(child));
             } else {
                 loose.node(child);
             }
@@ -405,14 +487,21 @@ impl Builder {
             .any(|cell| cell.value().as_element().is_some_and(|e| e.name() == "th"));
         for caption in captions {
             self.flush();
-            self.children(caption);
+            self.node(caption);
             self.flush();
         }
         if !has_headers {
             // A layout table: its cells' content, in reading order.
             for cell in rows.into_iter().flatten() {
                 self.flush();
-                self.children(cell);
+                let colors = self.row_colors(node, cell);
+                for color in &colors {
+                    self.open_color(*color);
+                }
+                self.node(cell);
+                for _ in &colors {
+                    self.close();
+                }
                 self.flush();
             }
             return;
@@ -426,18 +515,48 @@ impl Builder {
         let mut rows = rows.into_iter().peekable();
         let head = rows.next_if(|row| is_header(row)).map(|row| {
             row.into_iter()
-                .map(|c| inline_of(&self.blocks_of(c)))
+                .map(|c| inline_of(&self.cell_blocks(node, c)))
                 .collect()
         });
         let rows: Vec<Vec<Vec<Inline>>> = rows
             .map(|row| {
                 row.into_iter()
-                    .map(|c| inline_of(&self.blocks_of(c)))
+                    .map(|c| inline_of(&self.cell_blocks(node, c)))
                     .collect()
             })
             .filter(|row: &Vec<Vec<Inline>>| row.iter().any(|c| !c.is_empty()))
             .collect();
         self.block(Block::Table { head, rows });
+    }
+
+    /// The blocks of a data table's `cell`, in the colors of its rows and sections.
+    fn cell_blocks(&self, table: NodeRef<'_, Node>, cell: NodeRef<'_, Node>) -> Vec<Block> {
+        let mut builder = self.nested();
+        for color in self.row_colors(table, cell) {
+            builder.open_color(color);
+        }
+        builder.node(cell);
+        builder.finish()
+    }
+
+    /// The text colors of the rows and sections between `table` and its `cell`, outermost first:
+    /// the cell is read on its own, not inside them.
+    fn row_colors(&self, table: NodeRef<'_, Node>, cell: NodeRef<'_, Node>) -> Vec<[u8; 3]> {
+        if !self.preview {
+            return Vec::new();
+        }
+        let mut colors: Vec<[u8; 3]> = cell
+            .ancestors()
+            .take_while(|a| a.id() != table.id())
+            .filter_map(|a| a.value().as_element().and_then(text_color))
+            .collect();
+        colors.reverse();
+        colors
+    }
+
+    fn open_color(&mut self, color: [u8; 3]) {
+        self.open
+            .push((Some(Wrap::Styled(Style::Color(color))), Vec::new()));
     }
 }
 
@@ -522,7 +641,9 @@ pub(crate) fn inline_of(blocks: &[Block]) -> Vec<Inline> {
 fn raw_text(node: NodeRef<'_, Node>, out: &mut String) {
     for child in node.children() {
         match child.value() {
-            Node::Text(text) => out.push_str(text),
+            Node::Text(text) => {
+                out.extend(text.chars().filter(|c| !crate::render::MARKERS.contains(c)));
+            }
             Node::Element(e) if e.name() == "br" => out.push('\n'),
             Node::Element(e) if SKIPPED.contains(&e.name()) || is_hidden(e) => {}
             Node::Element(_) => raw_text(child, out),
@@ -546,6 +667,8 @@ pub(crate) fn collapse(text: &str) -> String {
             if c.is_ascii_whitespace() {
                 space = true;
             }
+        } else if crate::render::MARKERS.contains(&c) {
+            // What marks colored text in the Markdown, spelled as a character reference.
         } else {
             if space {
                 out.push(' ');

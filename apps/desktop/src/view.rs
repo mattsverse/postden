@@ -16,9 +16,9 @@ use rune::{
 use rune_kit::shell::{RowStatus, Sidebar, SidebarRow, SplitView, Toolbar};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Checkbox, Combobox, ComboboxOption, Dialog,
-    Divider, IconButton, IconButtonVariant, Keybind, Kit, Markdown, MarkdownStyle, Menu, MenuEntry,
-    MenuItem, Placement, PopupItem, PopupList, SegmentedControl, Select, Spinner, State, Switch,
-    TextArea, TextInput, context_menu, glyphs, root,
+    Divider, Highlight, IconButton, IconButtonVariant, Keybind, Kit, Markdown, MarkdownStyle, Menu,
+    MenuEntry, MenuItem, Placement, PopupItem, PopupList, SegmentedControl, Select, Spinner, State,
+    Switch, TextArea, TextInput, context_menu, glyphs, root,
 };
 
 use crate::account_settings::{AccountSettings, IMAGE_EXTENSIONS, Servers};
@@ -4895,8 +4895,21 @@ fn signature_markdown(preview: &Preview, k: &Kit) -> Option<El> {
         return None;
     }
     let (pictures, widths) = (preview.pictures.clone(), preview.widths.clone());
+    // Colored text is painted as a highlight with no background.
+    let colors = preview.colors.iter().filter_map(|(range, color)| {
+        let color = rune::color::hex(color)?;
+        Some((
+            range.clone(),
+            Highlight::new()
+                .fg(color)
+                .bg(Color::TRANSPARENT)
+                .pad(0.0)
+                .vpad(0.0),
+        ))
+    });
     Some(
         Markdown::new(preview.markdown.clone())
+            .highlights(colors)
             .images(move |src| pictures.get(src).cloned())
             .image_frame(move |e, frame| match widths.get(frame.src) {
                 Some(width) => e.max_w(*width),

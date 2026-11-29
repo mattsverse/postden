@@ -18,12 +18,23 @@ pub fn to_markdown(html: &str) -> String {
     render::markdown(&dom::parse(html))
 }
 
-/// [`to_markdown`], but images sent with the message (`src="cid:…"`) stay images,
-/// `![alt](cid:…)`, for a viewer that has them, such as a preview of a signature. Other images
-/// are still their alt text.
+/// Markdown, and where its text is in a color.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ColoredMarkdown {
+    pub markdown: String,
+    /// Byte ranges of [`Self::markdown`] and their color, `#rrggbb`. They don't overlap.
+    pub colors: Vec<(std::ops::Range<usize>, String)>,
+}
+
+/// [`to_markdown`] for a preview of what's being written, such as a signature.
+///
+/// Images sent with the message (`src="cid:…"`) stay images, `![alt](cid:…)`, for a viewer
+/// that has them, and text keeps a `#rgb` or `#rrggbb` color (from `style` or `<font color>`).
+/// Other images are still their alt text.
 #[must_use]
-pub fn to_markdown_with_cid_images(html: &str) -> String {
-    render::markdown(&dom::parse_keeping_cid_images(html))
+pub fn to_preview_markdown(html: &str) -> ColoredMarkdown {
+    let (markdown, colors) = render::colored(&dom::parse_for_preview(html));
+    ColoredMarkdown { markdown, colors }
 }
 
 /// `html` as plain text: what's sent alongside it for apps that don't show HTML.
@@ -232,13 +243,180 @@ mod tests {
         assert!(!is_plain("<p><img src='cid:logo'></p>"), "image");
     }
 
+    /// The text of each colored range of a preview, and its color.
+    fn colored(html: &str) -> (String, Vec<(String, String)>) {
+        let preview = to_preview_markdown(html);
+        let runs = preview
+            .colors
+            .iter()
+            .map(|(range, color)| (preview.markdown[range.clone()].to_owned(), color.clone()))
+            .collect();
+        (preview.markdown, runs)
+    }
+
+    fn run(text: &str, color: &str) -> (String, String) {
+        (text.to_owned(), color.to_owned())
+    }
+
+    #[test]
+    fn a_preview_keeps_text_colors() {
+        assert_eq!(
+            colored("<p>qsdqsd</p><p><span style=\"color:#d93025\">qsd</span></p>"),
+            ("qsdqsd\n\nqsd".to_owned(), vec![run("qsd", "#d93025")]),
+            "what the editor writes"
+        );
+        assert_eq!(
+            colored(
+                "<p>a <span style='font-weight:bold; COLOR: #ABC'> b </span> \
+                 <font color='#1a73e8'>c <span style='color:#d93025'>d</span> e</font></p>"
+            ),
+            (
+                "a **b** c d e".to_owned(),
+                vec![
+                    run("**b**", "#aabbcc"),
+                    run("c ", "#1a73e8"),
+                    run("d", "#d93025"),
+                    run(" e", "#1a73e8"),
+                ]
+            ),
+            "spaces, nesting and <font>"
+        );
+        assert_eq!(
+            colored("<p><b><span style='color:#d93025'>bold red </span></b>x</p>"),
+            (
+                "**bold red** x".to_owned(),
+                vec![run("bold red", "#d93025")]
+            ),
+            "emphasis around a color still reads"
+        );
+        assert_eq!(
+            colored(
+                "<ul><li><span style='color:#188038'>- 1. item</span></li></ul><blockquote><p><span style='color:#9334e6'>2. q</span></p></blockquote>"
+            ),
+            (
+                "- \\- 1. item\n\n> 2\\. q".to_owned(),
+                vec![run("\\- 1. item", "#188038"), run("2\\. q", "#9334e6")]
+            ),
+            "line starts are still escaped, in lists and quotes"
+        );
+        assert_eq!(
+            colored("<p>1<span style='color:#d93025'>2</span>. Street</p>"),
+            ("12\\. Street".to_owned(), vec![run("2", "#d93025")]),
+            "a color among the digits"
+        );
+        assert_eq!(
+            to_preview_markdown("<p><a href='https://x.test/&#xfdd0;'>x</a> y</p>").markdown,
+            "[x](<https://x.test/%EF%B7%90>) y",
+            "a link can't pass for a color"
+        );
+        assert_eq!(
+            to_preview_markdown("<p>a<a href='https://x.test/&#xfdd0;'> </a>b</p>").markdown,
+            "a[https://x.test/](<https://x.test/%EF%B7%90>)b",
+            "nor can a link shown as its address"
+        );
+        assert_eq!(
+            colored(
+                "<p><b style='color:#d93025'>Ada</b> <a href='https://x.test' style='color:#188038'>\
+                 site</a> <code style='color:#1a73e8'>x</code></p>"
+            ),
+            (
+                "**Ada** [site](<https://x.test>) `x`".to_owned(),
+                vec![
+                    run("**Ada**", "#d93025"),
+                    run("[site](<https://x.test>)", "#188038"),
+                    run("`x`", "#1a73e8"),
+                ]
+            ),
+            "a color on an element read for something else"
+        );
+        assert_eq!(
+            colored(
+                "<p><span style='color:red'>a</span><span style='background-color:#d93025'>b</span></p>"
+            ),
+            ("ab".to_owned(), Vec::new()),
+            "only hex text colors"
+        );
+        assert_eq!(
+            colored("<p><span style='color:#123 !important; color:#456'>a</span></p>").1,
+            vec![run("a", "#112233")],
+            "an important color wins"
+        );
+        assert_eq!(
+            to_markdown("<p><span style='color:#d93025'>a</span></p>"),
+            "a",
+            "the reader drops colors"
+        );
+        assert_eq!(
+            colored("<p>a\u{fdd0}d93025b&#xfdd1;c</p>"),
+            ("ad93025bc".to_owned(), Vec::new()),
+            "text can't pass for a color"
+        );
+    }
+
+    #[test]
+    fn a_preview_keeps_the_colors_of_blocks() {
+        for (html, markdown, text) in [
+            (
+                "<blockquote style='color:#9334e6'><p>Ada</p></blockquote>",
+                "> Ada",
+                "Ada",
+            ),
+            (
+                "<ul style='color:#9334e6'><li>Ada</li></ul>",
+                "- Ada",
+                "Ada",
+            ),
+            (
+                "<ul><li style='color:#9334e6'>Ada</li></ul>",
+                "- Ada",
+                "Ada",
+            ),
+            (
+                "<table><tr><td style='color:#9334e6'>Ada</td></tr></table>",
+                "Ada",
+                "Ada",
+            ),
+            (
+                "<table style='color:#9334e6'><tr><th>A</th></tr><tr><td>Ada</td></tr></table>",
+                "| A |\n| --- |\n| Ada |",
+                "A",
+            ),
+            ("<h1 style='color:#9334e6'>Ada</h1>", "# Ada", "Ada"),
+            (
+                "<table style='color:#d93025'><tbody><tr style='color:#9334e6'><td>Ada</td></tr></tbody></table>",
+                "Ada",
+                "Ada",
+            ),
+            (
+                "<table><thead style='color:#9334e6'><tr><th>A</th></tr></thead><tr><td>Ada</td></tr></table>",
+                "| A |\n| --- |\n| Ada |",
+                "A",
+            ),
+        ] {
+            let (shown, runs) = colored(html);
+            assert_eq!(shown, markdown, "{html}");
+            assert_eq!(runs.first(), Some(&run(text, "#9334e6")), "{html}");
+        }
+        assert_eq!(
+            colored(
+                "<table><tr style='color:#9334e6'><td style='color:#188038'>Ada</td></tr></table>"
+            )
+            .1,
+            vec![run("Ada", "#188038")],
+            "a cell's own color wins"
+        );
+    }
+
     #[test]
     fn cid_images_can_be_kept_for_a_preview() {
         let html = "<p><b>Ada</b></p><p><img src='cid:logo@x' alt='Logo [new]'>\
                     <img src='https://track.test/p.gif' alt='Pixel'></p>";
         assert_eq!(
-            to_markdown_with_cid_images(html),
-            "**Ada**\n\n![Logo \\[new\\]](<cid:logo@x>)\\[Pixel\\]"
+            to_preview_markdown(html),
+            ColoredMarkdown {
+                markdown: "**Ada**\n\n![Logo \\[new\\]](<cid:logo@x>)\\[Pixel\\]".to_owned(),
+                colors: Vec::new(),
+            }
         );
         assert_eq!(
             to_markdown(html),
