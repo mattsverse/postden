@@ -131,7 +131,7 @@ pub(crate) fn view(s: &Mail, cx: &mut Cx<Mail>) -> El {
     } else if s.compose.open {
         compose(s, &s.compose, &k, &mut layer)
     } else if let Some(reader) = &s.reader {
-        crate::rail::with_rail(s, reader, message(reader, &k), &k)
+        crate::rail::with_rail(s, reader, message(s, reader, &k), &k)
     } else {
         inbox(s, &k, &mut layer)
     };
@@ -152,22 +152,7 @@ pub(crate) fn view(s: &Mail, cx: &mut Cx<Mail>) -> El {
         );
     }
     if let (Some(reader), true) = (&s.reader, browsing) {
-        // The list it goes back to, by name: the title gives the reader's buttons its room.
-        toolbar = toolbar.leading(
-            Button::new(list_title(s))
-                .icon(&BACK)
-                .variant(ButtonVariant::Ghost)
-                .help("Back to the list (Esc)")
-                .on_press_tx(|s: &mut Mail, tx| {
-                    s.close_reader();
-                    // With the list as it comes back, not a frame after.
-                    s.reveal_cursor(tx);
-                    tx.instant();
-                })
-                .build(&k)
-                .key("back")
-                .transition(Transition::none()),
-        );
+        toolbar = toolbar.leading(back_button(s, &k));
         trailing = trailing.children(crate::rail::toggle(s, &k));
         trailing = trailing.child(reader_actions(s, reader, &k));
         // In its place from the start, waiting for the message to download, so nothing beside
@@ -218,6 +203,30 @@ pub(crate) fn view(s: &Mail, cx: &mut Cx<Mail>) -> El {
         .on_button(side_button)
 }
 
+/// Back to the list, by name: the title gives the reader's buttons its room. Cut short, never
+/// over them, the whole name in its tooltip.
+fn back_button(s: &Mail, k: &Kit) -> El {
+    let back_to = list_title(s, Mailbox::short_label);
+    let shown = back_to.clone();
+    let whole = list_title(s, Mailbox::label);
+    Button::new(back_to)
+        .icon(&BACK)
+        .variant(ButtonVariant::Ghost)
+        .label_with(move |font, ink| text(shown).font(font).color(ink).truncate().min_w(0.0))
+        .help(format!("Back to {whole} (Esc)"))
+        .on_press_tx(|s: &mut Mail, tx| {
+            s.close_reader();
+            // With the list as it comes back, not a frame after.
+            s.reveal_cursor(tx);
+            tx.instant();
+        })
+        .build(k)
+        .shrink()
+        .min_w(0.0)
+        .key("back")
+        .transition(Transition::none())
+}
+
 /// The mouse's Back or Forward side button, pressed where nothing under the pointer takes it: Back
 /// leaves the open message for the list, as the toolbar's back button does, and Forward opens it
 /// again. Other buttons go on, so the middle button still scrolls.
@@ -260,10 +269,15 @@ fn with_notice(s: &Mail, k: &Kit, main: El) -> El {
 /// above it: what happened, a second line, its buttons, and a close button.
 fn notice(s: &Mail, k: &Kit) -> Option<El> {
     let notice = s.notice.as_ref()?;
+    // Cut short rather than run under its buttons, said in full on hover.
     let mut words = row().grow(1.0).min_w(0.0).gap(8.0).center_y().child(
         text(notice.clone())
+            .help_when_truncated(notice.clone())
             .font(k.ty.ui_medium)
             .color(k.c.text_base)
+            .truncate()
+            .shrink()
+            .min_w(0.0)
             .key("notice-title"),
     );
     if let Some(detail) = &s.notice_detail {
@@ -657,12 +671,12 @@ fn title(s: &Mail) -> String {
     if s.reader.is_some() {
         return String::new();
     }
-    list_title(s)
+    list_title(s, Mailbox::short_label)
 }
 
 /// What the list is, by name, searching or not: where a search looks, and whether the server's
-/// in it.
-fn list_title(s: &Mail) -> String {
+/// in it. A mailbox is named by `mailbox_label`, short or whole.
+fn list_title(s: &Mail, mailbox_label: fn(&Mailbox) -> String) -> String {
     match s.listing() {
         // As soon as the server's results start coming, the title counts them in.
         Showing::Everything
@@ -675,7 +689,7 @@ fn list_title(s: &Mail) -> String {
         }
         Showing::Everything => "All mail on this computer".into(),
         Showing::All(Role::Inbox) if s.search.everywhere => "All inboxes".into(),
-        _ => showing_title(s),
+        _ => showing_title_by(s, mailbox_label),
     }
 }
 
@@ -732,6 +746,11 @@ fn toolbar_status(s: &Mail, k: &Kit) -> Vec<El> {
 
 /// What the list shows, by name: "All inboxes", an account's name, or a mailbox and its account's.
 fn showing_title(s: &Mail) -> String {
+    showing_title_by(s, Mailbox::short_label)
+}
+
+/// [`showing_title`], naming a mailbox by `mailbox_label`.
+fn showing_title_by(s: &Mail, mailbox_label: fn(&Mailbox) -> String) -> String {
     match &s.showing {
         Showing::All(Role::Sent) => "Sent".into(),
         Showing::All(_) => "All inboxes".into(),
@@ -742,7 +761,7 @@ fn showing_title(s: &Mail) -> String {
                 .mailboxes
                 .get(account)
                 .and_then(|list| list.iter().find(|m| m.name == *name))
-                .map_or_else(|| name.clone(), Mailbox::label);
+                .map_or_else(|| name.clone(), mailbox_label);
             format!("{label} · {}", s.label(account))
         }
     }
@@ -772,7 +791,7 @@ fn unavailable(error: &str, k: &Kit) -> El {
 }
 
 fn sidebar(s: &Mail, k: &Kit, layer: &mut Vec<El>) -> El {
-    let badge = |n: usize| (n > 0).then(|| n.to_string());
+    let badge = |n: usize| (n > 0).then(|| count_badge(n));
     let showing = |role| !s.form.open && !s.settings_open && s.showing == Showing::All(role);
     let mut all = SidebarRow::new("All inboxes")
         .icon(&INBOX)
@@ -903,7 +922,7 @@ fn mailbox_row(s: &Mail, account: &str, mailbox: &Mailbox, k: &Kit, layer: &mut 
         name: mailbox.name.clone(),
     };
     let selected = !s.form.open && !s.settings_open && s.showing == showing;
-    let mut r = SidebarRow::new(mailbox.label())
+    let mut r = SidebarRow::new(mailbox.short_label())
         .icon(match mailbox.role {
             Role::Inbox => &INBOX,
             Role::Sent => &SENT,
@@ -919,7 +938,7 @@ fn mailbox_row(s: &Mail, account: &str, mailbox: &Mailbox, k: &Kit, layer: &mut 
         _ => s.mailbox_unread(account, &mailbox.name),
     };
     if unread > 0 {
-        r = r.badge(unread.to_string());
+        r = r.badge(count_badge(unread));
     }
     // Busy too while the last message autosort moved here is on its way back.
     let returning = s
@@ -970,8 +989,7 @@ fn mailbox_row(s: &Mail, account: &str, mailbox: &Mailbox, k: &Kit, layer: &mut 
         );
     }
     let (menu_account, menu_mailbox) = key.clone();
-    let r = r
-        .build(k)
+    let r = with_full_label(r.build(k), mailbox)
         .key(format!("mailbox-{account}-{}", mailbox.name))
         .on_hover_change(move |s: &mut Mail, inside, _| {
             if inside {
@@ -1004,6 +1022,17 @@ fn mailbox_row(s: &Mail, account: &str, mailbox: &Mailbox, k: &Kit, layer: &mut 
             mailbox_menu(menu, offered, r, k, layer)
         }
         _ => r,
+    }
+}
+
+/// A mailbox's row, where it shows its name short: named whole on hover, to a screen reader, and
+/// to typing its name to reach it.
+fn with_full_label(row: El, mailbox: &Mailbox) -> El {
+    let full = mailbox.label();
+    if full == mailbox.short_label() {
+        row
+    } else {
+        row.label(full.clone()).help(full)
     }
 }
 
@@ -1108,6 +1137,8 @@ fn mailbox_menu(menu: &MailboxMenu, offered: Offered, row: El, k: &Kit, layer: &
 fn account_row(s: &Mail, account: &Account, k: &Kit, layer: &mut Vec<El>) -> El {
     let status = s.statuses.get(&account.id);
     let confirming = s.confirm_remove.as_deref() == Some(account.id.as_str());
+    // An error is long, and cut short in the row: said whole on hover.
+    let mut error_help = None;
     let (subtitle, row_status) = if confirming {
         ("Press × again to remove".to_owned(), None)
     } else {
@@ -1119,11 +1150,17 @@ fn account_row(s: &Mail, account: &Account, k: &Kit, layer: &mut Vec<El>) -> El 
             Some(Ok(Status::Polling(every))) => {
                 (format!("Checking every {}s", every.as_secs()), None)
             }
-            Some(Ok(Status::Failed { error, retry_in })) => (
-                format!("{error} · retrying in {}s", retry_in.as_secs()),
-                Some(RowStatus::Attention),
-            ),
-            Some(Err(error)) => (error.clone(), Some(RowStatus::Attention)),
+            Some(Ok(Status::Failed { error, retry_in })) => {
+                error_help = Some(error.clone());
+                (
+                    format!("Retrying in {}s · {error}", retry_in.as_secs()),
+                    Some(RowStatus::Attention),
+                )
+            }
+            Some(Err(error)) => {
+                error_help = Some(error.clone());
+                (error.clone(), Some(RowStatus::Attention))
+            }
         }
     };
     let select = account.id.clone();
@@ -1171,15 +1208,18 @@ fn account_row(s: &Mail, account: &Account, k: &Kit, layer: &mut Vec<El>) -> El 
     }
     let unread = s.unread(Some(&account.id));
     if unread > 0 {
-        r = r.badge(unread.to_string());
+        r = r.badge(count_badge(unread));
     }
     let menu_account = account.id.clone();
-    let r = r
-        .build(k)
-        .key(format!("account-{}", account.id))
-        .on_secondary_press(move |s: &mut Mail, point, _| {
+    let mut r = r.build(k);
+    if let Some(error) = error_help {
+        r = r.help(error);
+    }
+    let r = r.key(format!("account-{}", account.id)).on_secondary_press(
+        move |s: &mut Mail, point, _| {
             s.open_account_menu(&menu_account, point);
-        });
+        },
+    );
     match &s.account_menu {
         Some(menu) if menu.account == account.id => account_menu(menu, r, k, layer),
         _ => r,
@@ -1520,13 +1560,36 @@ fn new_mailbox_actions(d: &NewMailbox, k: &Kit) -> El {
         )
 }
 
+/// An unread count for a badge: as is up to 999, then shortened, as "1.2k" or "12k", so a
+/// big one doesn't take the room of the name beside it.
+fn count_badge(n: usize) -> String {
+    match n {
+        0..=999 => n.to_string(),
+        1_000..=9_999 => {
+            let tenths = n / 100;
+            if tenths.is_multiple_of(10) {
+                format!("{}k", tenths / 10)
+            } else {
+                format!("{}.{}k", tenths / 10, tenths % 10)
+            }
+        }
+        10_000..=999_999 => format!("{}k", n / 1_000),
+        _ => "1M+".to_owned(),
+    }
+}
+
+/// The letter standing for an account: the first letter or digit of `name`, so a name that
+/// starts with an emoji or a symbol still gets one rather than a piece of that emoji.
+fn initial(name: &str) -> String {
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_default()
+}
+
 /// A rounded square with the account's initial.
 fn avatar(name: &str, k: &Kit) -> El {
-    let initial = name
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_default();
+    let initial = initial(name);
     row()
         .size(16.0, 16.0)
         .radius(4.0)
@@ -2218,7 +2281,8 @@ fn message_list(s: &Mail, k: &Kit, layer: &mut Vec<El>) -> El {
     // Searching all mail, each says which mailbox it's in.
     let all_mail = *s.listing() == Showing::Everything;
     let sent = s.showing_sent();
-    let mut list = messages_column(searching, &showing_title(s));
+    // Keyed by the whole name: two mailboxes shown short alike are still two lists.
+    let mut list = messages_column(searching, &showing_title_by(s, Mailbox::label));
     list = list.children(search_coverage(s, k));
     for listed in s.list_rows() {
         let m = match listed {
@@ -2458,22 +2522,37 @@ fn row_end(
     k: &Kit,
 ) -> El {
     if all_mail {
+        // Gives way with the account's column, faded out the same way.
+        let label = s.mailbox_label(&m.account, &m.mailbox);
         line = line.child(
-            row().w(80.0).justify_end().child(
-                text(shortened(&s.mailbox_label(&m.account, &m.mailbox)))
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .truncate(),
-            ),
+            row()
+                .w(80.0)
+                .shrink()
+                .min_w(0.0)
+                .justify_end()
+                .clip_fade(0.0, 0.0, 16.0, 0.0)
+                .help(label.clone())
+                .child(
+                    text(shortened(&label))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .truncate(),
+                ),
         );
     }
     if multiple_accounts {
+        let label = s.label(&m.account).to_owned();
+        // The first to give way when the window narrows, so the subject keeps its room: faded
+        // out at its end rather than cut to an ellipsis, so a sliver of it never shows half a
+        // letter. Named whole on hover.
         line = line.child(
-            text(s.label(&m.account).to_owned())
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .truncate()
-                .w(140.0),
+            row()
+                .w(140.0)
+                .shrink()
+                .min_w(0.0)
+                .clip_fade(0.0, 0.0, 16.0, 0.0)
+                .help(label.clone())
+                .child(text(label).font(k.ty.small).color(k.c.text_faint)),
         );
     }
     // Archive and Delete, when shown, in a slot every row keeps, so the date stays put.
@@ -2556,7 +2635,23 @@ fn row_actions(s: &Mail, message: &crate::search::MessageKey, keyed: bool, k: &K
     }
 }
 
-/// A message's subject in the list, taking the room left, muted once it's read.
+/// A message's subject as one line: its runs of spaces and line breaks as single spaces, and
+/// "(no subject)" when there's nothing else.
+fn subject_line(e: &postden_core::message::Envelope) -> String {
+    let line = e
+        .subject
+        .as_deref()
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if line.is_empty() {
+        "(no subject)".into()
+    } else {
+        line
+    }
+}
+
 /// Who a row's message is from, or, sent, whom it went to; matches of the search marked.
 fn sender_cell(
     s: &Mail,
@@ -2565,6 +2660,9 @@ fn sender_cell(
     strong: TextStyle,
     k: &Kit,
 ) -> El {
+    if sent && e.to.len() > 1 {
+        return sent_to_many(e, strong, k);
+    }
     text(if sent {
         format!("To: {}", postden_app::recipients(&e.to))
     } else {
@@ -2583,6 +2681,42 @@ fn sender_cell(
     } else {
         120.0
     })
+    // Narrow, it gives some of that to the subject, though never all.
+    .shrink()
+    .min_w(SENDER_MIN_WIDTH)
+}
+
+/// The narrowest a row's sender gets, and its subject, as the window narrows: the columns after
+/// them give way first.
+const SENDER_MIN_WIDTH: f32 = 64.0;
+const SUBJECT_MIN_WIDTH: f32 = 120.0;
+
+/// Whom sent mail went to, when that's several: the first, cut short as need be, and how many
+/// more, which never is.
+fn sent_to_many(e: &postden_core::message::Envelope, strong: TextStyle, k: &Kit) -> El {
+    let first = e.to.first().map(Address::label).unwrap_or_default();
+    row()
+        .gap(4.0)
+        .center_y()
+        .w(120.0)
+        .shrink()
+        .min_w(SENDER_MIN_WIDTH)
+        .label(format!("To: {}", postden_app::recipients(&e.to)))
+        .child(
+            text(format!("To: {first}"))
+                .font(strong)
+                .color(k.c.text_base)
+                .truncate()
+                .shrink()
+                .min_w(0.0)
+                .a11y_hidden(),
+        )
+        .child(
+            text(format!("+{}", e.to.len() - 1))
+                .font(strong)
+                .color(k.c.text_muted)
+                .a11y_hidden(),
+        )
 }
 
 /// The words of `query` found in `text`, marked as the kit's search marks them.
@@ -2599,6 +2733,7 @@ fn found_spans(text: &str, query: &str, k: &Kit) -> Vec<rune::Span> {
         .collect()
 }
 
+/// A message's subject in the list, taking the room left, muted once it's read.
 /// With a `second` line, as [`second_line`] makes, that's under it.
 fn subject(
     e: &postden_core::message::Envelope,
@@ -2607,7 +2742,7 @@ fn subject(
     second: Option<El>,
     k: &Kit,
 ) -> El {
-    let subject = e.subject.clone().unwrap_or_else(|| "(no subject)".into());
+    let subject = subject_line(e);
     let spans = query.map_or_else(Vec::new, |q| found_spans(&subject, q, k));
     // Cut short, the whole subject shows on hover.
     let line = text(subject.clone())
@@ -2622,11 +2757,11 @@ fn subject(
         .truncate()
         .min_w(0.0);
     let Some(second) = second else {
-        return line.grow(1.0);
+        return line.grow(1.0).min_w(SUBJECT_MIN_WIDTH);
     };
     col()
         .grow(1.0)
-        .min_w(0.0)
+        .min_w(SUBJECT_MIN_WIDTH)
         .gap(2.0)
         .child(line)
         .child(second)
@@ -3084,9 +3219,9 @@ const SPINNER_DELAY: f32 = 0.3;
 
 /// The open message: a spinner while it downloads, then its headers and text, which rise in.
 /// A message's subject, star, sender and date, then its To and Cc once its text is here.
-fn reader_header(r: &Reader, k: &Kit) -> El {
+fn reader_header(r: &Reader, recipients_open: bool, k: &Kit) -> El {
     let e = &r.message.envelope;
-    let subject = e.subject.clone().unwrap_or_else(|| "(no subject)".into());
+    let subject = subject_line(e);
     let mut header = col()
         .gap(6.0)
         .child({
@@ -3119,27 +3254,31 @@ fn reader_header(r: &Reader, k: &Kit) -> El {
                     .font(k.ty.small)
                     .color(k.c.text_muted)
             });
+            // The date goes under who it's from when both don't fit, rather than leaving the
+            // address a narrow column: who it's from is as wide as it says, so a long one takes
+            // the line. The date keeps to the end of its line either way.
             row()
-                .gap(12.0)
+                .gaps(4.0, 12.0)
                 .w_full()
+                .flex_wrap()
                 .child(
-                    header_line(k, "From", std::slice::from_ref(&e.from))
-                        .grow(1.0)
+                    header_parts(k, "From", std::slice::from_ref(&e.from))
+                        .shrink()
                         .min_w(0.0),
                 )
-                .children(date)
+                .children(date.map(|date| row().grow(1.0).justify_end().child(date)))
         });
     if let Some(Ok(body)) = &r.body {
         if !body.to.is_empty() {
             header = header.child(
-                header_line(k, "To", &body.to)
+                recipients_line(k, "To", &body.to, recipients_open)
                     .key("to")
                     .transition(Transition::none()),
             );
         }
         if !body.cc.is_empty() {
             header = header.child(
-                header_line(k, "Cc", &body.cc)
+                recipients_line(k, "Cc", &body.cc, recipients_open)
                     .key("cc")
                     .transition(Transition::none()),
             );
@@ -3148,8 +3287,45 @@ fn reader_header(r: &Reader, k: &Kit) -> El {
     header
 }
 
-fn message(r: &Reader, k: &Kit) -> El {
-    let header = reader_header(r, k);
+/// A message's attachments, one chip each, wrapping onto as many lines as they need. A long
+/// name is cut in its middle, as names that differ tend to at their ends ("v11.pdf", "v12.pdf"),
+/// and said whole on hover.
+fn attachments(names: &[String], k: &Kit) -> El {
+    row()
+        .key("attachments")
+        .transition(Transition::none())
+        .label(format!("Attachments: {}", names.join(", ")))
+        .w_full()
+        .flex_wrap()
+        .gaps(6.0, 6.0)
+        .children(names.iter().map(|name| {
+            row()
+                .h(22.0)
+                .px(8.0)
+                .max_w(ATTACHMENT_MAX_WIDTH)
+                .shrink()
+                .min_w(0.0)
+                .center_y()
+                .radius(5.0)
+                .fill(k.c.layer_02)
+                .a11y_hidden()
+                .child(
+                    text(name.clone())
+                        .help_when_truncated(name.clone())
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .truncate_middle()
+                        .min_w(0.0),
+                )
+        }))
+}
+
+/// The widest an attachment's chip gets, so one long name doesn't take a line of its own.
+const ATTACHMENT_MAX_WIDTH: f32 = 280.0;
+
+fn message(s: &Mail, r: &Reader, k: &Kit) -> El {
+    let open = s.recipients_open.as_ref() == Some(&crate::state::message_key(&r.message));
+    let header = reader_header(r, open, k);
     // Who it's from and what it's about show at once; only its text waits to download.
     let Some(body) = &r.body else {
         let waiting = row()
@@ -3180,14 +3356,7 @@ fn message(r: &Reader, k: &Kit) -> El {
         Ok(body) => {
             let mut content = col().gap(16.0);
             if !body.attachments.is_empty() {
-                content = content.child(
-                    text(format!("Attachments: {}", body.attachments.join(", ")))
-                        .key("attachments")
-                        .transition(Transition::none())
-                        .font(k.ty.small)
-                        .color(k.c.text_muted)
-                        .wrap(),
-                );
+                content = content.child(attachments(&body.attachments, k));
             }
             if let Some(markdown) = &r.markdown {
                 return reader_frame(
@@ -3447,13 +3616,24 @@ fn compose_input(
         .build(k)
 }
 
-/// "From: Ada <ada@example.com>", for a header line.
-fn header_line(k: &Kit, name: &str, addresses: &[Address]) -> El {
-    let list = addresses
+/// How many of a long To or Cc list show before how many more there are.
+const RECIPIENTS_SHOWN: usize = 3;
+
+/// A To or Cc line: everyone, or, with more than a few and not `open`, the first few and a way to
+/// show the rest, so a long list doesn't push the message itself out of sight.
+fn recipients_line(k: &Kit, name: &str, addresses: &[Address], open: bool) -> El {
+    // One more than shown would read "and 1 more" in place of a single address: show it instead.
+    if open || addresses.len() <= RECIPIENTS_SHOWN + 1 {
+        return header_line(k, name, addresses);
+    }
+    let more = addresses.len() - RECIPIENTS_SHOWN;
+    let shown = addresses
         .iter()
+        .take(RECIPIENTS_SHOWN)
         .map(Address::full)
         .collect::<Vec<_>>()
         .join(", ");
+    let words = format!("and {more} more");
     row()
         .gap(6.0)
         .w_full()
@@ -3463,10 +3643,67 @@ fn header_line(k: &Kit, name: &str, addresses: &[Address]) -> El {
                 .color(k.c.text_muted),
         )
         .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(format!("{shown},"))
+                        .font(k.ty.small)
+                        .color(k.c.text_base)
+                        .wrap_anywhere()
+                        .selectable(true),
+                )
+                .child(
+                    // A button for the keyboard too, as tall as a line of the list it shows.
+                    row()
+                        .role("button")
+                        .label(format!("Show all {} recipients", addresses.len()))
+                        .focusable(true)
+                        .keyboard_focus_only()
+                        .self_start()
+                        .h(20.0)
+                        .pr(4.0)
+                        .center_y()
+                        .radius(k.radius.sm)
+                        .hover(k.c.hover)
+                        .on_press(|s: &mut Mail| {
+                            s.recipients_open = s
+                                .reader
+                                .as_ref()
+                                .map(|r| crate::state::message_key(&r.message));
+                        })
+                        .child(text(words).font(k.ty.small_medium).color(k.c.text_accent)),
+                ),
+        )
+}
+
+/// "From: Ada <ada@example.com>", for a header line.
+fn header_line(k: &Kit, name: &str, addresses: &[Address]) -> El {
+    header_parts(k, name, addresses).w_full()
+}
+
+/// A header line as wide as what it says, for a row it shares.
+fn header_parts(k: &Kit, name: &str, addresses: &[Address]) -> El {
+    let list = addresses
+        .iter()
+        .map(Address::full)
+        .collect::<Vec<_>>()
+        .join(", ");
+    row()
+        .gap(6.0)
+        .child(
+            text(format!("{name}:"))
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted),
+        )
+        .child(
             text(list)
                 .font(k.ty.small)
                 .color(k.c.text_base)
-                .wrap()
+                // An address too long for its line, as beside the thread's rail, breaks within
+                // it rather than running past the reader's edge.
+                .wrap_anywhere()
                 .grow(1.0)
                 .min_w(0.0)
                 .selectable(true),
@@ -3475,7 +3712,8 @@ fn header_line(k: &Kit, name: &str, addresses: &[Address]) -> El {
 
 /// The full date and time, in the local time zone.
 fn long_date(unix: Option<i64>) -> Option<String> {
-    let at = jiff::Timestamp::from_second(unix?).ok()?;
+    // 0 is a missing Date header, not 1970.
+    let at = jiff::Timestamp::from_second(unix.filter(|s| *s > 0)?).ok()?;
     Some(
         at.to_zoned_datetime(jiff::tz::TimeZone::system())
             .strftime("%A %-d %B %Y at %H:%M")
@@ -6394,6 +6632,49 @@ mod tests {
     use postden_core::account::{Auth, Server};
 
     use super::*;
+
+    #[test]
+    fn big_unread_counts_are_shortened() {
+        assert_eq!(count_badge(7), "7");
+        assert_eq!(count_badge(999), "999");
+        assert_eq!(count_badge(1_000), "1k");
+        assert_eq!(count_badge(1_284), "1.2k");
+        assert_eq!(count_badge(9_999), "9.9k");
+        assert_eq!(count_badge(12_840), "12k");
+        assert_eq!(count_badge(999_999), "999k");
+        assert_eq!(count_badge(1_000_000), "1M+");
+        assert_eq!(count_badge(1_001_283), "1M+");
+    }
+
+    #[test]
+    fn an_account_starting_with_an_emoji_gets_a_letter() {
+        assert_eq!(initial("👩🏽‍💻 Work"), "W");
+        assert_eq!(initial("đặng thị ngọc hân"), "Đ");
+        assert_eq!(initial("王秀英"), "王");
+        assert_eq!(initial("🦊"), "");
+    }
+
+    #[test]
+    fn subjects_show_on_one_line() {
+        let envelope = |subject: Option<&str>| postden_core::message::Envelope {
+            uid: 1,
+            message_id: None,
+            from: Address::default(),
+            to: Vec::new(),
+            subject: subject.map(str::to_owned),
+            date: None,
+            seen: true,
+            flagged: false,
+            in_reply_to: None,
+            references: Vec::new(),
+        };
+        assert_eq!(
+            subject_line(&envelope(Some("Line one\nLine  two"))),
+            "Line one Line two"
+        );
+        assert_eq!(subject_line(&envelope(Some("   "))), "(no subject)");
+        assert_eq!(subject_line(&envelope(None)), "(no subject)");
+    }
 
     fn account(id: &str, label: Option<&str>) -> Account {
         let server = Server {
