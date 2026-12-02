@@ -664,6 +664,9 @@ pub(crate) struct Mail {
     pub(crate) hovered_row: Option<MessageKey>,
     /// The sidebar mailbox under the pointer, which shows its ⋯ menu button.
     pub(crate) hovered_mailbox: Option<MailboxKey>,
+    /// The open message whose To and Cc list everyone, rather than the first few and how many
+    /// more: another message opens with them short again.
+    pub(crate) recipients_open: Option<MessageKey>,
     /// Until when the pointer reaching a row doesn't show its buttons: just after the view
     /// changes, rows drawn under a pointer that didn't move report it over them.
     pub(crate) hover_quiet_until: Option<Instant>,
@@ -875,6 +878,7 @@ impl Mail {
             row_actions_held: None,
             hovered_row: None,
             hovered_mailbox: None,
+            recipients_open: None,
             hover_quiet_until: None,
             undo_subject: None,
             undo_history: Vec::new(),
@@ -1602,7 +1606,10 @@ impl Mail {
             }
             Update::CopyFailed { account, error } => self.copy_failed(&account, &error),
             Update::SaveFailed { account, error } => {
-                self.notify(format!("{account}: couldn't save new mail: {error}"));
+                self.notify(format!(
+                    "{}: couldn't save new mail: {error}",
+                    self.label(&account)
+                ));
             }
             Update::Cleared(cleared) => self.cleared(cleared),
             Update::ReleaseFailed(error) => {
@@ -1755,7 +1762,7 @@ impl Mail {
     /// The server refused to mark a message read or unread, which shows as the store says again.
     fn seen_failed(&mut self, account: &str, mailbox: &str, uid: u32, error: &str) {
         self.search.settle(account, mailbox, uid, None);
-        self.notify(format!("{account}: {error}"));
+        self.notify(format!("{}: {error}", self.label(account)));
         self.reload();
     }
 

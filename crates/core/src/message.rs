@@ -11,21 +11,28 @@ pub struct Address {
 }
 
 impl Address {
-    /// The name to show: the display name, or else the address, or else an empty string.
+    /// The name to show: the display name, or else the address, or else an empty string. A name
+    /// of only spaces is none, so a sender is never shown blank.
     #[must_use]
     pub fn label(&self) -> &str {
+        self.shown_name()
+            .or_else(|| self.email.as_deref().map(str::trim))
+            .unwrap_or_default()
+    }
+
+    /// The display name without the spaces around it, unless that leaves nothing.
+    fn shown_name(&self) -> Option<&str> {
         self.name
             .as_deref()
+            .map(str::trim)
             .filter(|n| !n.is_empty())
-            .or(self.email.as_deref())
-            .unwrap_or_default()
     }
 
     /// The name and address, as in a header: `Ada <ada@example.com>`. Just one of them if the other
     /// is missing.
     #[must_use]
     pub fn full(&self) -> String {
-        match (self.name.as_deref().filter(|n| !n.is_empty()), &self.email) {
+        match (self.shown_name(), &self.email) {
             (Some(name), Some(email)) => format!("{name} <{email}>"),
             _ => self.label().to_owned(),
         }
@@ -141,6 +148,23 @@ impl Mailbox {
                 |d| name.split(d).collect::<Vec<_>>().join(" / "),
             )
     }
+
+    /// Its label where room is short, as in a list of mailboxes: a mailbox more than two levels
+    /// down shows only its own name after "… /", which a cut-short path would lose first.
+    #[must_use]
+    pub fn short_label(&self) -> String {
+        // Its levels are the server's, by its delimiter: a " / " in a name is part of the name.
+        let delimiter = self.delimiter.as_deref().filter(|d| !d.is_empty());
+        let (Some(d), false) = (delimiter, self.role == Role::Inbox) else {
+            return self.label();
+        };
+        let name = crate::mutf7::decode(&self.name).unwrap_or_else(|| self.name.clone());
+        let levels: Vec<&str> = name.split(d).collect();
+        match levels.as_slice() {
+            [.., leaf] if levels.len() > 2 => format!("… / {leaf}"),
+            _ => self.label(),
+        }
+    }
 }
 
 /// How far one mailbox has been synced.
@@ -239,5 +263,48 @@ mod tests {
         );
         // A server that doesn't encode names shows them as they are.
         assert_eq!(mailbox("R&D-2026", Role::Other).label(), "R&D-2026");
+    }
+
+    #[test]
+    fn deep_mailboxes_are_short_labelled_by_their_own_name() {
+        let mailbox = |name: &str| Mailbox {
+            name: name.to_owned(),
+            delimiter: Some("/".to_owned()),
+            role: Role::Other,
+        };
+        assert_eq!(mailbox("Receipts").short_label(), "Receipts");
+        assert_eq!(mailbox("Projects/2026").short_label(), "Projects / 2026");
+        assert_eq!(
+            mailbox("Clients/Northwind/2026/Q3 Reviews").short_label(),
+            "… / Q3 Reviews"
+        );
+        // A " / " in a name is the name's, not a level.
+        let dotted = Mailbox {
+            name: "Clients.Northwind.Q3 / Notes".to_owned(),
+            delimiter: Some(".".to_owned()),
+            role: Role::Other,
+        };
+        assert_eq!(dotted.short_label(), "… / Q3 / Notes");
+        let flat = Mailbox {
+            name: "A / B / C".to_owned(),
+            delimiter: None,
+            role: Role::Other,
+        };
+        assert_eq!(flat.short_label(), "A / B / C");
+    }
+
+    #[test]
+    fn a_name_of_only_spaces_shows_the_address() {
+        let address = Address {
+            name: Some("   ".to_owned()),
+            email: Some("noreply@example.com".to_owned()),
+        };
+        assert_eq!(address.label(), "noreply@example.com");
+        assert_eq!(address.full(), "noreply@example.com");
+        let padded = Address {
+            name: Some("  Sam Lee ".to_owned()),
+            email: Some("sam@example.com".to_owned()),
+        };
+        assert_eq!(padded.full(), "Sam Lee <sam@example.com>");
     }
 }

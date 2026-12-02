@@ -252,7 +252,11 @@ pub fn recipients(to: &[postden_core::message::Address]) -> String {
 /// Empty when there's no date.
 #[must_use]
 pub fn format_date(unix: Option<i64>, now: &ZonedDateTime) -> String {
-    let Some(at) = unix.and_then(|s| Timestamp::from_second(s).ok()) else {
+    // 0 is a missing Date header some servers fill in, not 1970.
+    let Some(at) = unix
+        .filter(|s| *s > 0)
+        .and_then(|s| Timestamp::from_second(s).ok())
+    else {
         return String::new();
     };
     let at = at.to_zoned_datetime(now.time_zone().clone());
@@ -466,5 +470,8 @@ mod tests {
         );
         assert_eq!(format_date(Some(1_700_000_000), &now), "2023-11-14");
         assert_eq!(format_date(None, &now), "");
+        // A zero or negative Date is a missing one, not 1970.
+        assert_eq!(format_date(Some(0), &now), "");
+        assert_eq!(format_date(Some(-1), &now), "");
     }
 }
