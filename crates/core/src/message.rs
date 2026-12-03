@@ -191,9 +191,12 @@ pub struct Body {
     /// The HTML part as received, if there is one. It may load remote content and run scripts
     /// in a browser, so it's for converting, never for showing as is.
     pub html: Option<String>,
-    /// The attachments' file names, or a placeholder for those without one.
+    /// The attachments' file names, or [`UNNAMED_ATTACHMENT`] for those without one.
     pub attachments: Vec<String>,
 }
+
+/// What [`Body::attachments`] lists for an attachment its sender gave no file name.
+pub const UNNAMED_ATTACHMENT: &str = "(unnamed)";
 
 /// An image sent inside a message rather than fetched: its HTML shows it with `src="cid:…"`.
 #[derive(Clone, PartialEq, Eq, Hash)]

@@ -20,6 +20,8 @@
 //! - [`format_date`] and [`recipients`]: dates and recipients as a mail list shows them.
 //! - [`snooze_times`] and [`format_snooze`]: when a message can be snoozed until, and saying so.
 //! - [`eml_file_name`]: what to call a message exported as an `.eml` file.
+//! - [`attachment_file_name`] and [`opens_safely`]: what to call an attachment saved as a file,
+//!   and whether it can be opened straight from a message.
 //! - [`mail_notice`] and [`new_mail_alert`]: what to tell the user when mail arrives.
 
 mod accounts;
@@ -44,7 +46,9 @@ pub use accounts::{
 pub use compose::{Draft, Quote};
 pub use google::{finish_google_sign_in, google_account, start_google_sign_in};
 use jiff::{Timestamp, ZonedDateTime};
-pub use mailroom::{Mailroom, Update, is_searchable};
+pub use mailroom::{
+    AttachmentError, AttachmentTo, Mailroom, Update, WhichAttachment, is_searchable,
+};
 use postden_core::message::Envelope;
 use postden_secrets::Backend;
 pub use profile::{
@@ -185,10 +189,122 @@ pub fn new_mail_alert(label: &str, unread: &[Envelope]) -> Option<(String, Strin
 /// 120 bytes, well within the 255 bytes a name may take.
 #[must_use]
 pub fn eml_file_name(subject: Option<&str>) -> String {
-    const MAX_CHARS: usize = 80;
-    const MAX_BYTES: usize = 120;
-    let cleaned: String = subject
-        .unwrap_or_default()
+    let words = cleaned(subject.unwrap_or_default());
+    let name = cut(&words);
+    if name.is_empty() {
+        "message.eml".to_owned()
+    } else if is_windows_device(name) {
+        format!("_{name}.eml")
+    } else {
+        format!("{name}.eml")
+    }
+}
+
+/// What to call an attachment saved as a file: the name its sender gave it, or "attachment".
+///
+/// The extension its MIME type suggests is added when the name has none. It's cleaned and cut
+/// as [`eml_file_name`] does, keeping its extension.
+#[must_use]
+pub fn attachment_file_name(name: Option<&str>, mime_type: Option<&str>) -> String {
+    let whole = cleaned(name.unwrap_or_default());
+    let (stem, extension) = match whole.rsplit_once('.') {
+        Some((stem, ext))
+            if (1..=16).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) =>
+        {
+            (stem, Some(ext.to_owned()))
+        }
+        _ => (whole.as_str(), None),
+    };
+    let extension = extension.or_else(|| mime_extension(mime_type?));
+    let stem = match cut(stem) {
+        "" => "attachment",
+        stem => stem,
+    };
+    let name = extension.map_or_else(|| stem.to_owned(), |ext| format!("{stem}.{ext}"));
+    if is_windows_device(&name) {
+        format!("_{name}")
+    } else {
+        name
+    }
+}
+
+/// The extension a file of `mime_type` has, for the kinds [`opens_safely`] allows and a few
+/// other common ones; `None` for others, whose subtype often isn't one ("msword").
+fn mime_extension(mime_type: &str) -> Option<String> {
+    const EXTENSIONS: &[(&str, &str)] = &[
+        ("application/pdf", "pdf"),
+        ("application/rtf", "rtf"),
+        ("application/msword", "doc"),
+        ("application/vnd.ms-excel", "xls"),
+        ("application/vnd.ms-powerpoint", "ppt"),
+        (
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "docx",
+        ),
+        (
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "xlsx",
+        ),
+        (
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "pptx",
+        ),
+        ("application/vnd.oasis.opendocument.text", "odt"),
+        ("application/vnd.oasis.opendocument.spreadsheet", "ods"),
+        ("application/vnd.oasis.opendocument.presentation", "odp"),
+        ("application/zip", "zip"),
+        ("text/plain", "txt"),
+        ("text/csv", "csv"),
+        ("text/markdown", "md"),
+        ("text/calendar", "ics"),
+        ("text/vcard", "vcf"),
+        ("text/x-vcard", "vcf"),
+        ("message/rfc822", "eml"),
+        ("image/png", "png"),
+        ("image/jpeg", "jpg"),
+        ("image/gif", "gif"),
+        ("image/webp", "webp"),
+        ("image/heic", "heic"),
+        ("image/heif", "heif"),
+        ("image/bmp", "bmp"),
+        ("image/tiff", "tiff"),
+        ("audio/mpeg", "mp3"),
+        ("audio/mp4", "m4a"),
+        ("audio/wav", "wav"),
+        ("video/mp4", "mp4"),
+        ("video/quicktime", "mov"),
+    ];
+    EXTENSIONS
+        .iter()
+        .find(|(t, _)| t.eq_ignore_ascii_case(mime_type))
+        .map(|(_, ext)| (*ext).to_owned())
+}
+
+/// Whether a file named `name` can be opened straight from a message: a document, image or
+/// recording.
+///
+/// The app the system opens those with shows them rather than runs them. Anything else, such
+/// as a program, a script, a shortcut or a web page, is saved where the user picks, never
+/// opened.
+#[must_use]
+pub fn opens_safely(name: &str) -> bool {
+    const DOCUMENTS: &[&str] = &[
+        "pdf", "txt", "md", "csv", "rtf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt",
+        "ods", "odp", "pages", "numbers", "key", "ics", "vcf", "eml", "png", "jpg", "jpeg", "gif",
+        "webp", "heic", "heif", "bmp", "tif", "tiff", "mp3", "m4a", "wav", "aac", "mp4", "m4v",
+        "mov",
+    ];
+    // Windows and macOS drop trailing dots and spaces, so "setup.exe." runs as "setup.exe".
+    if name.ends_with(['.', ' ']) {
+        return false;
+    }
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| DOCUMENTS.iter().any(|d| ext.eq_ignore_ascii_case(d)))
+}
+
+/// `text` with what file systems refuse in a name made spaces, and runs of spaces made one.
+fn cleaned(text: &str) -> String {
+    let cleaned: String = text
         .chars()
         .map(|c| {
             if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
@@ -198,23 +314,24 @@ pub fn eml_file_name(subject: Option<&str>) -> String {
             }
         })
         .collect();
-    let words = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `words` without leading or trailing dots, cut to 80 characters and 120 bytes, well within
+/// the 255 bytes a name may take.
+fn cut(words: &str) -> &str {
+    const MAX_CHARS: usize = 80;
+    const MAX_BYTES: usize = 120;
     // A leading dot hides the file; a trailing one is dropped on Windows.
-    let mut name = String::new();
-    for c in words.trim_matches('.').trim().chars().take(MAX_CHARS) {
-        if name.len() + c.len_utf8() > MAX_BYTES {
-            break;
-        }
-        name.push(c);
-    }
-    let name = name.trim_end_matches(['.', ' ']);
-    if name.is_empty() {
-        "message.eml".to_owned()
-    } else if is_windows_device(name) {
-        format!("_{name}.eml")
-    } else {
-        format!("{name}.eml")
-    }
+    let words = words.trim_matches(['.', ' ']);
+    let end = words
+        .char_indices()
+        .take(MAX_CHARS)
+        .map(|(i, c)| i + c.len_utf8())
+        .take_while(|end| *end <= MAX_BYTES)
+        .last()
+        .unwrap_or(0);
+    words[..end].trim_end_matches(['.', ' '])
 }
 
 /// Whether Windows takes a file named `name` for a device, such as `CON` or `nul.txt`: it goes
@@ -406,6 +523,80 @@ mod tests {
             alert(&many),
             pair("4 new messages in Work", "From Ada, Bob and 2 more")
         );
+    }
+
+    #[test]
+    fn attachments_keep_their_name_and_extension() {
+        assert_eq!(attachment_file_name(Some("report.pdf"), None), "report.pdf");
+        assert_eq!(
+            attachment_file_name(Some("../../etc/passwd"), None),
+            "etc passwd",
+            "no way out of its folder"
+        );
+        assert_eq!(attachment_file_name(Some("a\\b:c.txt"), None), "a b c.txt");
+        assert_eq!(
+            attachment_file_name(Some(".hidden"), None),
+            "attachment.hidden"
+        );
+        assert_eq!(
+            attachment_file_name(None, Some("image/png")),
+            "attachment.png"
+        );
+        assert_eq!(
+            attachment_file_name(None, Some("text/plain")),
+            "attachment.txt"
+        );
+        assert_eq!(
+            attachment_file_name(None, Some("message/rfc822")),
+            "attachment.eml"
+        );
+        assert_eq!(
+            attachment_file_name(None, Some("application/octet-stream")),
+            "attachment"
+        );
+        assert_eq!(
+            attachment_file_name(Some("notes"), Some("text/plain")),
+            "notes.txt",
+            "an extension from its type"
+        );
+        assert_eq!(attachment_file_name(Some("CON.txt"), None), "_CON.txt");
+        let long = format!("{}.docx", "a".repeat(200));
+        assert_eq!(
+            attachment_file_name(Some(&long), None),
+            format!("{}.docx", "a".repeat(80)),
+            "cut before its extension"
+        );
+    }
+
+    #[test]
+    fn only_documents_open_safely() {
+        for name in [
+            "report.pdf",
+            "Photo.JPG",
+            "notes.txt",
+            "deck.pptx",
+            "call.mov",
+        ] {
+            assert!(opens_safely(name), "{name}");
+        }
+        for name in [
+            "setup.exe",
+            "Run.command",
+            "x.sh",
+            "report.pdf.exe",
+            "invoice.wsb",
+            "invoice.application",
+            "home.fileloc",
+            "page.html",
+            "drawing.svg",
+            "archive.zip",
+            "attachment",
+            "pdf",
+            "report.pdf.",
+            "report.pdf ",
+        ] {
+            assert!(!opens_safely(name), "{name}");
+        }
     }
 
     #[test]

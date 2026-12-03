@@ -8,7 +8,7 @@ use async_imap::types::NameAttribute;
 use futures::TryStreamExt as _;
 use mail_parser::MessageParser;
 use postden_core::account::Server;
-use postden_core::message::{Address, Body, Role};
+use postden_core::message::{Address, Body, Role, UNNAMED_ATTACHMENT};
 
 use super::connection::{Session, connect};
 use super::search::quote;
@@ -651,9 +651,47 @@ fn parse_body(raw: &[u8]) -> Body {
             .to_owned(),
         attachments: message
             .attachments()
-            .map(|a| a.attachment_name().unwrap_or("(unnamed)").to_owned())
+            .map(|a| {
+                // Without control characters, such as the separator the store keeps the list
+                // with, which would split one name into several.
+                a.attachment_name().map_or_else(
+                    || UNNAMED_ATTACHMENT.to_owned(),
+                    |name| name.replace(char::is_control, " "),
+                )
+            })
             .collect(),
     }
+}
+
+/// One of a message's attachments, as it is once decoded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attachment {
+    /// The file name the sender gave it, if any.
+    pub name: Option<String>,
+    /// Its MIME type, such as `application/pdf`, lowercase, if it says.
+    pub mime_type: Option<String>,
+    /// Its content, transfer encoding undone.
+    pub data: Vec<u8>,
+}
+
+/// Attachment `index` of a whole RFC 5322 message, counted as [`Body::attachments`] lists them;
+/// `None` when it has no such attachment or can't be parsed.
+#[must_use]
+pub fn attachment(raw: &[u8], index: usize) -> Option<Attachment> {
+    let message = MessageParser::default().parse(raw)?;
+    let part = message.attachments().nth(index)?;
+    Some(Attachment {
+        name: part.attachment_name().map(str::to_owned),
+        mime_type: part.content_type().map(|t| {
+            t.subtype()
+                .map_or_else(
+                    || t.ctype().to_owned(),
+                    |sub| format!("{}/{sub}", t.ctype()),
+                )
+                .to_ascii_lowercase()
+        }),
+        data: part.decoded().into_owned(),
+    })
 }
 
 /// The HTML parts of the body, joined, if any are HTML: a message with only text has none, as
@@ -758,5 +796,49 @@ mod tests {
             Some("<p>Hello <b>there</b></p>")
         );
         assert_eq!(body.attachments, vec!["report.pdf".to_owned()]);
+    }
+
+    #[test]
+    fn attachments_are_decoded_in_the_order_listed() {
+        let raw = b"From: ada@example.com\r\n\
+            Content-Type: multipart/mixed; boundary=b\r\n\r\n\
+            --b\r\n\
+            Content-Type: text/plain\r\n\r\n\
+            Hi\r\n\
+            --b\r\n\
+            Content-Type: text/plain; name=notes.txt\r\n\
+            Content-Disposition: attachment\r\n\r\n\
+            first\r\n\
+            --b\r\n\
+            Content-Type: Image/PNG\r\n\
+            Content-Disposition: attachment\r\n\
+            Content-Transfer-Encoding: base64\r\n\r\n\
+            iVBORw==\r\n\
+            --b--\r\n";
+        assert_eq!(
+            parse_body(raw).attachments,
+            vec!["notes.txt".to_owned(), UNNAMED_ATTACHMENT.to_owned()]
+        );
+        let notes = attachment(raw, 0).expect("the first");
+        assert_eq!(notes.name.as_deref(), Some("notes.txt"));
+        assert_eq!(notes.mime_type.as_deref(), Some("text/plain"));
+        assert_eq!(notes.data, b"first");
+        let image = attachment(raw, 1).expect("the second");
+        assert_eq!(image.name, None);
+        assert_eq!(image.mime_type.as_deref(), Some("image/png"));
+        assert_eq!(image.data, b"\x89PNG");
+        assert_eq!(attachment(raw, 2), None);
+    }
+
+    #[test]
+    fn control_characters_in_attachment_names_are_spaces() {
+        let raw = b"From: ada@example.com\r\n\
+            Content-Type: multipart/mixed; boundary=b\r\n\r\n\
+            --b\r\n\
+            Content-Type: text/plain\r\n\
+            Content-Disposition: attachment; filename*=utf-8''a%1Eb%0A.txt\r\n\r\n\
+            x\r\n\
+            --b--\r\n";
+        assert_eq!(parse_body(raw).attachments, vec!["a b .txt".to_owned()]);
     }
 }

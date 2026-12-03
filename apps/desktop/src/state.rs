@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 
 use jiff::{Timestamp, ZonedDateTime};
 use postden_app::{
-    Autosort, Draft, Imported, Login, Mailroom, Passwords, Profile, Settings, Sorted, Sorter, Tags,
-    Theme, ThreadOrder, ThreadRail, Update, check_logins, contacts, eml_file_name,
-    finish_google_sign_in, import, is_sealed, password_key, remove_account, save_account,
-    signature, smtp_password_key, start_google_sign_in,
+    AttachmentError, AttachmentTo, Autosort, Draft, Imported, Login, Mailroom, Passwords, Profile,
+    Settings, Sorted, Sorter, Tags, Theme, ThreadOrder, ThreadRail, Update, WhichAttachment,
+    attachment_file_name, check_logins, contacts, eml_file_name, finish_google_sign_in, import,
+    is_sealed, opens_safely, password_key, remove_account, save_account, signature,
+    smtp_password_key, start_google_sign_in,
 };
 use postden_core::account::{Account, Signature};
 use postden_core::message::{Address, Body, Envelope, Mailbox, Role};
@@ -53,6 +54,9 @@ pub(crate) struct Services {
     database: PathBuf,
     /// Sorting the inbox, while the settings say to.
     sorter: Option<Sorter>,
+    /// Where attachments are written to be opened: emptied as the app starts, as what was
+    /// opened last time is done with.
+    attachments: PathBuf,
 }
 
 /// A message open for reading.
@@ -348,6 +352,36 @@ const fn changes_mail(update: &Update) -> bool {
             | Update::Restored { .. }
             | Update::Cleared(_)
     )
+}
+
+/// Empties `attachments`, inside the data directory `dir`, of what was opened when the app last
+/// ran. It's moved aside at once, so what opens now goes in a new one, and deleted off the UI
+/// thread, as it can hold many files or large ones, along with any a quit left moved aside.
+fn empty_attachments(dir: &std::path::Path, attachments: &std::path::Path) {
+    const ASIDE: &str = "attachments-old-";
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let moved = dir.join(format!("{ASIDE}{now}-{}", std::process::id()));
+    let _ignored = std::fs::rename(attachments, moved);
+    let dir = dir.to_owned();
+    std::thread::spawn(move || {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with(ASIDE) {
+                let _ignored = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    });
+}
+
+/// The name to save the attachment `listed` under, instead of opening it, if its name alone
+/// says it isn't a document, image or recording. One without an extension, unnamed ones among
+/// them, is named by its type, only known once downloaded: it's judged then.
+fn to_save_unopened(listed: &str) -> Option<String> {
+    let name = attachment_file_name(Some(listed), None);
+    let judged = std::path::Path::new(&name).extension().is_some();
+    (judged && !opens_safely(&name)).then_some(name)
 }
 
 fn is_message(m: &StoredMessage, account: &str, mailbox: &str, uid: u32) -> bool {
@@ -667,6 +701,9 @@ pub(crate) struct Mail {
     /// The open message whose To and Cc list everyone, rather than the first few and how many
     /// more: another message opens with them short again.
     pub(crate) recipients_open: Option<MessageKey>,
+    /// The attachments downloading to be opened or saved, by message and place in its list:
+    /// pressed again meanwhile, they aren't downloaded twice.
+    pub(crate) attachments_busy: HashSet<(MessageKey, usize)>,
     /// Until when the pointer reaching a row doesn't show its buttons: just after the view
     /// changes, rows drawn under a pointer that didn't move report it over them.
     pub(crate) hover_quiet_until: Option<Instant>,
@@ -879,6 +916,7 @@ impl Mail {
             hovered_row: None,
             hovered_mailbox: None,
             recipients_open: None,
+            attachments_busy: HashSet::new(),
             hover_quiet_until: None,
             undo_subject: None,
             undo_history: Vec::new(),
@@ -1270,6 +1308,8 @@ impl Mail {
             .sort_mail
             .then(|| start_sorter(handle, &database))
             .transpose()?;
+        let attachments = dir.join("attachments");
+        empty_attachments(&dir, &attachments);
         let services = Services {
             store,
             secrets,
@@ -1277,6 +1317,7 @@ impl Mail {
             mailroom,
             database,
             sorter,
+            attachments,
         };
         Ok((services, settings))
     }
@@ -1655,6 +1696,7 @@ impl Mail {
                 path,
                 result,
             } => self.exported(&account, &path, result),
+            update @ Update::AttachmentSaved { .. } => self.attachment_saved(update, tx),
             update @ Update::Sent { .. } => self.sent(update),
             Update::MailboxCreated {
                 account,
@@ -3184,6 +3226,127 @@ impl Mail {
             Ok(()) => format!("Exported {name}"),
             Err(e) => format!("{label}: couldn't export {name}: {e}"),
         });
+    }
+
+    /// Opens attachment `index` of the message being read, as its body lists them, in the app
+    /// the system opens its kind of file with, once downloaded. One that isn't a document,
+    /// image or recording isn't opened: where to save it is asked instead.
+    pub(crate) fn open_attachment(&mut self, index: usize, tx: &mut Tx) {
+        let Some(reader) = &self.reader else { return };
+        let Some(Ok(body)) = &reader.body else { return };
+        let Some(listed) = body.attachments.get(index) else {
+            return;
+        };
+        let key = message_key(&reader.message);
+        let uid_validity = reader.uid_validity;
+        if self.attachments_busy.contains(&(key.clone(), index)) {
+            return;
+        }
+        if let Some(name) = to_save_unopened(listed) {
+            self.ask_to_save_attachment(key, uid_validity, index, name, tx);
+            return;
+        }
+        let Ok(services) = &self.services else { return };
+        let to = AttachmentTo::Open(services.attachments.clone());
+        self.save_attachment(key, uid_validity, index, to);
+    }
+
+    /// Asks where to save attachment `index` of message `key`, offering `name`, then downloads
+    /// it there. A notice says why it isn't opened.
+    fn ask_to_save_attachment(
+        &mut self,
+        key: MessageKey,
+        uid_validity: Option<u32>,
+        index: usize,
+        name: String,
+        tx: &mut Tx,
+    ) {
+        self.notify(format!(
+            "Postden opens only documents, images and recordings: choose where to save {name}"
+        ));
+        let options = FileDialogOptions {
+            title: "Save the attachment".into(),
+            file_name: Some(name),
+            ..FileDialogOptions::default()
+        };
+        tx.save_file(options, move |s: &mut Self, result, _| match result {
+            Ok(Some(path)) => {
+                s.save_attachment(key, uid_validity, index, AttachmentTo::Save(path));
+            }
+            Ok(None) => {}
+            Err(e) => s.notify(format!("Couldn't open the file picker: {e}")),
+        });
+    }
+
+    /// Downloads attachment `index` of message `key` where `to` says, only under
+    /// `uid_validity` if given: under another, `key`'s UID names another message.
+    fn save_attachment(
+        &mut self,
+        key: MessageKey,
+        uid_validity: Option<u32>,
+        index: usize,
+        to: AttachmentTo,
+    ) {
+        let Ok(services) = &self.services else { return };
+        let (account, mailbox, uid) = &key;
+        let which = WhichAttachment {
+            uid: *uid,
+            uid_validity,
+            index,
+        };
+        match services
+            .mailroom
+            .save_attachment(&services.store, account, mailbox, which, to)
+        {
+            Ok(()) => {
+                self.attachments_busy.insert((key, index));
+            }
+            Err(e) => {
+                let label = self.label(account).to_owned();
+                self.notify(format!("{label}: couldn't download the attachment: {e}"));
+            }
+        }
+    }
+
+    /// An attachment was downloaded, or couldn't be: opened, it's opened now; saved, a notice
+    /// says so; not a kind of file that opens safely, where to save it is asked.
+    fn attachment_saved(&mut self, update: Update, tx: &mut Tx) {
+        let Update::AttachmentSaved {
+            account,
+            mailbox,
+            uid_validity,
+            uid,
+            index,
+            to_open,
+            result,
+        } = update
+        else {
+            return;
+        };
+        let label = self.label(&account).to_owned();
+        let key = (account, mailbox, uid);
+        self.attachments_busy.remove(&(key.clone(), index));
+        let name = |path: &std::path::Path| {
+            path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+        };
+        match result {
+            Ok(path) if to_open => {
+                if let Err(e) = tx.open_path(&path) {
+                    self.notify(format!("Couldn't open {}: {e}", name(&path)));
+                }
+            }
+            Ok(path) => self.notify(format!("Saved {}", name(&path))),
+            Err(AttachmentError::SaveInstead(name)) => {
+                self.ask_to_save_attachment(key, Some(uid_validity), index, name, tx);
+            }
+            Err(AttachmentError::Failed(e)) => {
+                let verb = if to_open { "open" } else { "save" };
+                self.notify(format!("{label}: couldn't {verb} the attachment: {e}"));
+            }
+        }
     }
 
     /// Flips the focused message between read and unread.
@@ -7811,9 +7974,50 @@ pub(crate) fn row_key(key: &MessageKey) -> String {
 #[cfg(test)]
 mod tests {
     use postden_core::account::Security;
+    use postden_core::message::UNNAMED_ATTACHMENT;
 
     use super::*;
     use postden_store::AutosortState;
+
+    #[test]
+    fn attachments_are_judged_by_name_only_when_it_has_an_extension() {
+        assert_eq!(to_save_unopened("setup.exe").as_deref(), Some("setup.exe"));
+        assert_eq!(to_save_unopened("Q3 report.pdf"), None);
+        // Named by type once downloaded: a PNG called `scan` opens as `scan.png`.
+        assert_eq!(to_save_unopened("scan"), None);
+        assert_eq!(to_save_unopened(UNNAMED_ATTACHMENT), None);
+    }
+
+    #[test]
+    fn attachments_opened_last_time_are_moved_aside_at_once_then_deleted() {
+        let dir = std::env::temp_dir().join(format!("postden-empty-{}", std::process::id()));
+        let attachments = dir.join("attachments");
+        std::fs::create_dir_all(attachments.join("1-0")).unwrap();
+        std::fs::write(attachments.join("1-0/old.pdf"), b"%PDF").unwrap();
+        std::fs::create_dir_all(dir.join("attachments-old-5-1")).unwrap();
+        std::fs::write(dir.join("postden.db"), b"").unwrap();
+        empty_attachments(&dir, &attachments);
+        let moved_at_once = !attachments.exists();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let left = || {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        while left().len() > 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let remaining = left();
+        let _ignored = std::fs::remove_dir_all(&dir);
+        assert!(moved_at_once, "a new folder is used at once");
+        assert_eq!(
+            remaining,
+            vec!["postden.db".to_owned()],
+            "only the rest stays"
+        );
+    }
 
     #[test]
     fn a_deleted_mailbox_closes_its_dialog_leaves_its_view_and_says_why_it_was_refused() {
@@ -9299,8 +9503,9 @@ mod tests {
             secrets: Box::new(NoSecrets),
             read_only: true,
             mailroom,
-            database,
             sorter: None,
+            attachments: dir.join("attachments"),
+            database,
         });
         s.showing = Showing::inbox("ada@example.com");
         s.reload();
