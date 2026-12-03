@@ -26,7 +26,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender, unbounded_channel};
 use tokio::task::AbortHandle;
 
-use crate::{Error, Result, credentials};
+use crate::{Error, Result, attachment_file_name, credentials, opens_safely};
 
 /// The inbox's name on every server, whose messages are downloaded ahead, as are those of the
 /// mailboxes [`Store::prefetch_mailboxes`] holds.
@@ -146,6 +146,20 @@ pub enum Update {
         account: String,
         path: PathBuf,
         result: Result<(), String>,
+    },
+    /// An attachment asked for with [`Mailroom::save_attachment`] was written to `result`'s
+    /// path, or couldn't be.
+    AttachmentSaved {
+        account: String,
+        mailbox: String,
+        /// The mailbox's UIDVALIDITY it was downloaded under: `uid` named the message then.
+        uid_validity: u32,
+        uid: u32,
+        /// Which of the message's attachments, as [`Body::attachments`] lists them.
+        index: usize,
+        /// Whether it was saved to be opened: see [`AttachmentTo`].
+        to_open: bool,
+        result: std::result::Result<PathBuf, AttachmentError>,
     },
     /// A message was marked read or unread, on the server and in the store.
     Seen {
@@ -415,6 +429,116 @@ const fn read(at: u64) -> Written {
         seen: Some(true),
         flagged: None,
     }
+}
+
+/// Where [`Mailroom::save_attachment`] writes an attachment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttachmentTo {
+    /// A new folder inside this one, under the name [`attachment_file_name`] gives it, to be
+    /// opened from there. One that doesn't [`opens_safely`] isn't written.
+    Open(PathBuf),
+    /// This file, replacing what's there.
+    Save(PathBuf),
+}
+
+/// Which attachment [`Mailroom::save_attachment`] writes, of a mailbox's messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WhichAttachment {
+    /// The message's UID.
+    pub uid: u32,
+    /// The mailbox's UIDVALIDITY `uid` was known under, if given: under another it names
+    /// another message, so nothing is downloaded. See [`Mailroom::target_under`].
+    pub uid_validity: Option<u32>,
+    /// Which of the message's attachments, as [`Body::attachments`] lists them.
+    pub index: usize,
+}
+
+/// Why [`Mailroom::save_attachment`] wrote no attachment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttachmentError {
+    /// It was to be opened, but isn't a kind of file that [`opens_safely`]: it's to be saved
+    /// instead, under this name.
+    SaveInstead(String),
+    /// It couldn't be downloaded or written.
+    Failed(String),
+}
+
+/// Writes attachment `index` of the whole message `raw` where `to` says, marked as downloaded,
+/// and returns where.
+fn write_attachment(
+    raw: &[u8],
+    index: usize,
+    to: AttachmentTo,
+) -> std::result::Result<PathBuf, AttachmentError> {
+    let failed = |e: std::io::Error| AttachmentError::Failed(e.to_string());
+    let attachment = postden_mail::imap::attachment(raw, index).ok_or_else(|| {
+        AttachmentError::Failed("the message no longer has this attachment".to_owned())
+    })?;
+    let path = match to {
+        AttachmentTo::Save(path) => path,
+        AttachmentTo::Open(dir) => {
+            static OPENED: AtomicU64 = AtomicU64::new(0);
+            let name =
+                attachment_file_name(attachment.name.as_deref(), attachment.mime_type.as_deref());
+            if !opens_safely(&name) {
+                return Err(AttachmentError::SaveInstead(name));
+            }
+            // A folder of its own, so two attachments named alike don't replace each other while
+            // open.
+            let started = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            let folder = dir.join(format!(
+                "{started}-{}",
+                OPENED.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&folder).map_err(failed)?;
+            folder.join(name)
+        }
+    };
+    std::fs::write(&path, attachment.data).map_err(failed)?;
+    mark_downloaded(&path);
+    Ok(path)
+}
+
+/// Marks the file at `path` as downloaded from the internet, as browsers and other mail apps
+/// do, so the system warns before it, or what it holds, runs: macOS's quarantine, Windows' Mark
+/// of the Web. Elsewhere, and where the file system can't hold the mark, it's left unmarked.
+#[cfg_attr(
+    not(any(target_os = "macos", windows)),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "only marks on macOS and Windows"
+    )
+)]
+fn mark_downloaded(path: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        // 0081: downloaded by an app, not yet opened.
+        let _ignored = std::process::Command::new("/usr/bin/xattr")
+            .args([
+                "-w",
+                "com.apple.quarantine",
+                &format!("0081;{now:x};Postden;"),
+            ])
+            .arg(path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        let _ignored = std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = path;
 }
 
 /// Work for the store thread: what watchers report, and results of work done for the UI.
@@ -1274,6 +1398,53 @@ impl Mailroom {
             let _ignored = jobs.send(Job::Done(Update::Exported {
                 account,
                 path,
+                result,
+            }));
+        });
+        Ok(())
+    }
+
+    /// Downloads a message whole in the background and writes its attachment `index`, as
+    /// [`Body::attachments`] lists them, where `to` says. It stays read or unread, as it was. The
+    /// result arrives as [`Update::AttachmentSaved`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Mailroom::open`].
+    pub fn save_attachment(
+        &self,
+        store: &Store,
+        account: &str,
+        mailbox: &str,
+        which: WhichAttachment,
+        to: AttachmentTo,
+    ) -> Result<()> {
+        let WhichAttachment {
+            uid,
+            uid_validity,
+            index,
+        } = which;
+        let (server, credentials, uid_validity, jobs) =
+            self.target_under(store, account, mailbox, uid_validity)?;
+        let (account, mailbox) = (account.to_owned(), mailbox.to_owned());
+        self.handle.spawn(async move {
+            let to_open = matches!(to, AttachmentTo::Open(_));
+            let result = match download_message(&server, &credentials, &mailbox, uid_validity, uid)
+                .await
+            {
+                Ok(raw) => tokio::task::spawn_blocking(move || write_attachment(&raw, index, to))
+                    .await
+                    .map_err(|e| AttachmentError::Failed(e.to_string()))
+                    .and_then(|written| written),
+                Err(e) => Err(AttachmentError::Failed(e.to_string())),
+            };
+            let _ignored = jobs.send(Job::Done(Update::AttachmentSaved {
+                account,
+                mailbox,
+                uid_validity,
+                uid,
+                index,
+                to_open,
                 result,
             }));
         });
@@ -4208,6 +4379,68 @@ mod tests {
         assert!(!cached(&store, "Archive"), "asked before the clear");
         prefetcher.save(&mut store, opening("Archive", 1));
         assert!(cached(&store, "Archive"), "asked after");
+    }
+
+    #[test]
+    fn only_documents_are_written_to_open_and_every_one_is_marked_downloaded() {
+        let raw = b"From: ada@example.com\r\n\
+            Content-Type: multipart/mixed; boundary=b\r\n\r\n\
+            --b\r\n\
+            Content-Type: text/plain; name=\"../notes.txt\"\r\n\
+            Content-Disposition: attachment\r\n\r\n\
+            hello\r\n\
+            --b\r\n\
+            Content-Type: application/octet-stream; name=setup.exe\r\n\
+            Content-Disposition: attachment\r\n\r\n\
+            MZ\r\n\
+            --b\r\n\
+            Content-Type: application/hta\r\n\
+            Content-Disposition: attachment\r\n\r\n\
+            <script></script>\r\n\
+            --b--\r\n";
+        let dir = std::env::temp_dir().join(format!("postden-attachments-{}", std::process::id()));
+        let opened = write_attachment(raw, 0, AttachmentTo::Open(dir.clone()));
+        let program = write_attachment(raw, 1, AttachmentTo::Open(dir.clone()));
+        let unnamed = write_attachment(raw, 2, AttachmentTo::Open(dir.clone()));
+        let saved_to = dir.join("chosen.exe");
+        let saved = write_attachment(raw, 1, AttachmentTo::Save(saved_to));
+        let missing = write_attachment(raw, 3, AttachmentTo::Open(dir.clone()));
+        let read = |p: &Path| std::fs::read(p).unwrap();
+        let opened = opened.unwrap();
+        let (opened_name, opened_content) = (opened.file_name().unwrap().to_owned(), read(&opened));
+        let in_its_folder = opened.parent().and_then(Path::parent) == Some(dir.as_path());
+        let saved_content = saved.as_deref().map(read);
+        #[cfg(target_os = "macos")]
+        let quarantined = [&opened, saved.as_ref().unwrap()].map(|p| {
+            std::process::Command::new("/usr/bin/xattr")
+                .args(["-p", "com.apple.quarantine"])
+                .arg(p)
+                .output()
+                .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(";Postden;"))
+        });
+        let _ignored = std::fs::remove_dir_all(&dir);
+        assert_eq!(opened_name, "notes.txt");
+        assert!(
+            in_its_folder,
+            "in a folder of its own inside dir: {opened:?}"
+        );
+        assert_eq!(opened_content, b"hello");
+        assert_eq!(
+            program,
+            Err(AttachmentError::SaveInstead("setup.exe".into()))
+        );
+        assert_eq!(
+            unnamed,
+            Err(AttachmentError::SaveInstead("attachment".into())),
+            "judged by its type once downloaded"
+        );
+        assert_eq!(saved_content, Ok(b"MZ".to_vec()), "saved when asked");
+        assert!(
+            matches!(missing, Err(AttachmentError::Failed(_))),
+            "got {missing:?}"
+        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(quarantined, [true, true], "quarantined");
     }
 
     #[test]

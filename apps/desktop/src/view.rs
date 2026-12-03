@@ -3289,34 +3289,56 @@ fn reader_header(r: &Reader, recipients_open: bool, k: &Kit) -> El {
 
 /// A message's attachments, one chip each, wrapping onto as many lines as they need. A long
 /// name is cut in its middle, as names that differ tend to at their ends ("v11.pdf", "v12.pdf"),
-/// and said whole on hover.
-fn attachments(names: &[String], k: &Kit) -> El {
+/// and said whole on hover. Pressing one, or Tab to it and Space, opens it; while it downloads,
+/// a spinner shows in it.
+fn attachments(s: &Mail, r: &Reader, names: &[String], k: &Kit) -> El {
+    let key = crate::state::message_key(&r.message);
     row()
         .key("attachments")
         .transition(Transition::none())
-        .label(format!("Attachments: {}", names.join(", ")))
+        .label("Attachments")
         .w_full()
         .flex_wrap()
         .gaps(6.0, 6.0)
-        .children(names.iter().map(|name| {
+        .children(names.iter().enumerate().map(|(index, name)| {
+            let busy = s.attachments_busy.contains(&(key.clone(), index));
             row()
+                .key(format!("attachment-{index}"))
+                .role("button")
+                .focusable(true)
+                .keyboard_focus_only()
+                .label(if busy {
+                    format!("Opening {name}")
+                } else {
+                    format!("Open {name}")
+                })
                 .h(22.0)
                 .px(8.0)
+                .gap(6.0)
                 .max_w(ATTACHMENT_MAX_WIDTH)
                 .shrink()
                 .min_w(0.0)
                 .center_y()
                 .radius(5.0)
                 .fill(k.c.layer_02)
-                .a11y_hidden()
+                .hover(k.c.hover)
+                .on_press_tx(move |s: &mut Mail, tx| s.open_attachment(index, tx))
                 .child(
                     text(name.clone())
                         .help_when_truncated(name.clone())
                         .font(k.ty.small)
                         .color(k.c.text_muted)
                         .truncate_middle()
-                        .min_w(0.0),
+                        .min_w(0.0)
+                        .a11y_hidden(),
                 )
+                .children(busy.then(|| {
+                    Spinner::new()
+                        .size(10.0)
+                        .color(k.c.icon_muted)
+                        .build(k)
+                        .a11y_hidden()
+                }))
         }))
 }
 
@@ -3356,7 +3378,7 @@ fn message(s: &Mail, r: &Reader, k: &Kit) -> El {
         Ok(body) => {
             let mut content = col().gap(16.0);
             if !body.attachments.is_empty() {
-                content = content.child(attachments(&body.attachments, k));
+                content = content.child(attachments(s, r, &body.attachments, k));
             }
             if let Some(markdown) = &r.markdown {
                 return reader_frame(
