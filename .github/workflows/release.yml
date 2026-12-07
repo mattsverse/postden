@@ -46,6 +46,7 @@ env:
   MISE_LOCKED: "1"
   RELEASE_TAG: ${{ inputs.tag }}
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
 
 defaults:
   run:
@@ -70,6 +71,7 @@ jobs:
         with:
           version: 2026.11.6
           cache: false
+          install_args: python
       - name: Validate version and check for an existing release
         id: metadata
         env:
@@ -118,7 +120,22 @@ jobs:
         with:
           version: 2026.11.6
           cache: false
+          install_args: ${{ runner.os == 'Linux' && 'rust python nfpm' || 'rust python' }}
       - uses: ./.github/actions/install-system-deps
+      - name: Configure fast linker
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+          elif [[ "$RUNNER_OS" == "Windows" ]]; then
+            for candidate in lld-link "/c/Program Files/LLVM/bin/lld-link.exe"; do
+              if command -v "$candidate" >/dev/null 2>&1; then
+                echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$candidate" >> "$GITHUB_ENV"
+                echo "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER=$candidate" >> "$GITHUB_ENV"
+                break
+              fi
+            done
+          fi
       - name: Add Rust target
         run: rustup target add "${{ matrix.target }}"
       # On Linux this also builds the .deb and .rpm packages.
@@ -140,11 +157,17 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  macos:
+  # Build Apple Silicon and Intel slices in parallel, then lipo, sign and notarize in `macos`.
+  macos-build:
     needs: metadata
     if: needs.metadata.outputs.state != 'published'
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
     runs-on: macos-15
-    timeout-minutes: 120
+    timeout-minutes: 90
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
@@ -156,14 +179,47 @@ jobs:
         with:
           version: 2026.11.6
           cache: false
-      - name: Add Rust targets
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - name: Build universal app
+          install_args: rust
+      - name: Add Rust target
+        run: rustup target add "${{ matrix.target }}"
+      - name: Build desktop binary
         env:
           POSTDEN_VERSION: ${{ needs.metadata.outputs.version }}
           POSTDEN_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
           POSTDEN_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
-        run: bash scripts/bundle-macos.sh --universal
+        run: |
+          cargo build --release --locked --target "${{ matrix.target }}" --target-dir "$PWD/target" -p postden
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/postden" "dist/postden-${{ matrix.target }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-bin-${{ matrix.target }}
+          path: dist/postden-${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 1
+
+  macos:
+    needs: [metadata, macos-build]
+    if: needs.metadata.outputs.state != 'published'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          version: 2026.11.6
+          cache: false
+          install_args: python
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: macos-bin-*
+          path: dist
+          merge-multiple: true
+      - name: Bundle universal app
+        run: bash scripts/bundle-macos.sh --from-binaries dist/postden-aarch64-apple-darwin dist/postden-x86_64-apple-darwin
       - name: Sign, notarize, and create the DMG
         env:
           APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}

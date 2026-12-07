@@ -20,19 +20,21 @@ env:
   # Toolchains come from mise.toml; fail if mise.lock doesn't pin them.
   MISE_LOCKED: "1"
   CARGO_TERM_COLOR: always
+  # Ephemeral CI runners don't benefit from incremental dep-graphs or debuginfo/PDB generation.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  check:
-    name: check (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-26.04, macos-15, windows-2025]
-    runs-on: ${{ matrix.os }}
+  # Clippy (`cargo check` metadata) and `cargo test` (full codegen) build disjoint Cargo artifact
+  # sets. Running them in parallel on Linux and Windows cuts wall time and keeps each cache smaller.
+  # macOS stays a single job to avoid competing for scarce macOS runner slots.
+  lint-ubuntu:
+    name: lint (ubuntu-26.04)
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,30 +44,134 @@ jobs:
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           version: 2026.11.6
-          # Only what this job runs: rust everywhere, plus python for the release helpers (Linux)
-          # and the bundle's Info.plist (macOS). The hooks' tools and the website's bun stay local.
-          install_args: ${{ runner.os == 'Windows' && 'rust' || 'rust python' }}
+          install_args: rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          shared-key: lint-ubuntu
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Format
-        if: runner.os == 'Linux'
         run: cargo fmt --all --check
       - name: Lint
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+  test-ubuntu:
+    name: test (ubuntu-26.04)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-system-deps
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          version: 2026.11.6
+          install_args: rust python
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test-ubuntu
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test
         run: cargo test --workspace --locked
       - name: Check release helpers
-        if: runner.os == 'Linux'
         run: |
           python3 -m unittest discover -s scripts -p 'test_*.py'
           python3 scripts/release.py check-config
           bash -n scripts/*.sh
+
+  check-ubuntu:
+    name: check (ubuntu-26.04)
+    needs: [lint-ubuntu, test-ubuntu]
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify Linux lint and test succeeded
+        run: |
+          [[ "${{ needs.lint-ubuntu.result }}" == "success" && "${{ needs.test-ubuntu.result }}" == "success" ]]
+
+  lint-windows:
+    name: lint (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          version: 2026.11.6
+          install_args: rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: lint-windows
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+  test-windows:
+    name: test (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          version: 2026.11.6
+          install_args: rust
+      - name: Configure fast linker
+        run: |
+          for candidate in lld-link "/c/Program Files/LLVM/bin/lld-link.exe"; do
+            if command -v "$candidate" >/dev/null 2>&1; then
+              echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$candidate" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test-windows
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test
+        run: cargo test --workspace --locked
+
+  check-windows:
+    name: check (windows-2025)
+    needs: [lint-windows, test-windows]
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify Windows lint and test succeeded
+        run: |
+          [[ "${{ needs.lint-windows.result }}" == "success" && "${{ needs.test-windows.result }}" == "success" ]]
+
+  check-macos:
+    name: check (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          version: 2026.11.6
+          install_args: rust python
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
       # An unoptimized bundle: it reuses the test build, while still checking the script, the
       # Info.plist and the signing. The release-profile build runs on main (bundle job) and in
       # the release workflow.
       - name: Build app bundle
-        if: runner.os == 'macOS'
         run: |
           plutil -lint assets/macos/Info.plist
           bash scripts/bundle-macos.sh --dev
