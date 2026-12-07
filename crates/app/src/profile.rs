@@ -7,6 +7,8 @@
 //! in it, if asked for: it tells much of the mail, as anyone can tell which words its features
 //! are of.
 
+mod age;
+
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::Path;
@@ -409,12 +411,12 @@ impl Profile {
         }
         let json =
             SecretSlice::from(serde_json::to_vec(self).map_err(|e| Error::Invalid(e.to_string()))?);
-        let mut recipient = age::scrypt::Recipient::new(passphrase.clone());
-        if let Some(log_n) = log_n {
-            recipient.set_work_factor(log_n);
-        }
-        age::encrypt(&recipient, json.expose_secret())
-            .map_err(|e| Error::Invalid(format!("couldn't encrypt the profile: {e}")))
+        age::encrypt(passphrase, json.expose_secret(), log_n).map_err(|e| match e {
+            age::Error::WrongPassphrase => Error::WrongPassphrase,
+            age::Error::Invalid(msg) => {
+                Error::Invalid(format!("couldn't encrypt the profile: {msg}"))
+            }
+        })
     }
 
     /// Reads a profile from a file [`Profile::seal`] wrote, with the passphrase it was sealed
@@ -428,13 +430,12 @@ impl Profile {
         if !is_sealed(file) {
             return Err(Error::Invalid("this isn't a Postden profile".into()));
         }
-        let identity = age::scrypt::Identity::new(passphrase.clone());
-        let json = SecretSlice::from(age::decrypt(&identity, file).map_err(|e| match e {
-            age::DecryptError::DecryptionFailed
-            | age::DecryptError::KeyDecryptionFailed
-            | age::DecryptError::NoMatchingKeys => Error::WrongPassphrase,
-            e => Error::Invalid(format!("couldn't decrypt the profile: {e}")),
-        })?);
+        let json = age::decrypt(passphrase, file).map_err(|e| match e {
+            age::Error::WrongPassphrase => Error::WrongPassphrase,
+            age::Error::Invalid(msg) => {
+                Error::Invalid(format!("couldn't decrypt the profile: {msg}"))
+            }
+        })?;
         let profile: Self = serde_json::from_slice(json.expose_secret())
             .map_err(|e| Error::Invalid(format!("this isn't a Postden profile: {e}")))?;
         if profile.format != FORMAT {

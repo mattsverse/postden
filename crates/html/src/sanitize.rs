@@ -2,10 +2,10 @@
 //! global or hidden-by-trick.
 
 use ego_tree::NodeRef;
-use scraper::{Html, Node};
 
 use crate::dom::is_safe_href;
 use crate::escape;
+use crate::parse::{Html, Node};
 
 /// Elements dropped with their content: active, embedded, or styling the whole document.
 const DROPPED: &[&str] = &[

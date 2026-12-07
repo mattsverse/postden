@@ -5,6 +5,7 @@
 
 pub mod compat;
 mod dom;
+mod parse;
 mod render;
 mod sanitize;
 
@@ -128,10 +129,10 @@ const EDITABLE: &[&str] = &[
 /// formatting.
 #[must_use]
 pub fn fits_editor(html: &str) -> bool {
-    let is_code_block = |n: ego_tree::NodeRef<'_, scraper::Node>| {
+    let is_code_block = |n: ego_tree::NodeRef<'_, parse::Node>| {
         n.value().as_element().is_some_and(|e| e.name() == "pre")
     };
-    let document = scraper::Html::parse_document(html);
+    let document = parse::Html::parse_document(html);
     // The editor reads few character references, so a color spelled with one would be dropped.
     !styles_use_references(html)
         && document
@@ -139,7 +140,7 @@ pub fn fits_editor(html: &str) -> bool {
             .root()
             .descendants()
             .all(|node| match node.value() {
-                scraper::Node::Element(e) => {
+                parse::Node::Element(e) => {
                     EDITABLE.contains(&e.name())
                         && e.attrs().all(|(name, value)| match (e.name(), name) {
                             ("a", "href") => true,
@@ -151,7 +152,7 @@ pub fn fits_editor(html: &str) -> bool {
                             _ => false,
                         })
                 }
-                scraper::Node::Comment(_) | scraper::Node::ProcessingInstruction(_) => false,
+                parse::Node::Comment | parse::Node::ProcessingInstruction => false,
                 _ => true,
             })
 }
@@ -203,14 +204,14 @@ const PLAIN: &[&str] = &["html", "head", "body", "p", "div", "br", "span"];
 /// nothing its text doesn't.
 #[must_use]
 pub fn is_plain(html: &str) -> bool {
-    let document = scraper::Html::parse_document(html);
+    let document = parse::Html::parse_document(html);
     document
         .tree
         .root()
         .descendants()
         .all(|node| match node.value() {
-            scraper::Node::Element(e) => PLAIN.contains(&e.name()) && e.attrs().next().is_none(),
-            scraper::Node::Comment(_) | scraper::Node::ProcessingInstruction(_) => false,
+            parse::Node::Element(e) => PLAIN.contains(&e.name()) && e.attrs().next().is_none(),
+            parse::Node::Comment | parse::Node::ProcessingInstruction => false,
             _ => true,
         })
 }

@@ -42,14 +42,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.23"
 ring = "0.17"
-# profiles: an exported profile is encrypted with a passphrase
-age = "0.12"
+# profiles: an exported profile is encrypted with a passphrase (age-encryption.org/v1 scrypt)
+scrypt = { version = "0.11", default-features = false }
 # sending a profile straight to another computer: QUIC between two computers dialed by key,
 # through NATs, relayed when they can't reach each other directly
-iroh = "1.5"
+iroh = { version = "1.5", default-features = false, features = ["fast-apple-datapath", "tls-ring"] }
 
 # html
-scraper = { version = "0.29", default-features = false, features = ["deterministic"] }
+html5ever = "0.40"
 ego-tree = "0.11"
 
 # updates: unpacking a release's archive, and replacing the running executable on Windows
@@ -65,7 +65,7 @@ plist = "1.10"
 
 # paths and dates
 directories = "6"
-jiff = "1"
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-bundle-platform", "tzdb-zoneinfo", "tzdb-concatenated"] }
 
 # secrets: keyring-core plus one native store per OS
 keyring-core = "1"
@@ -80,8 +80,9 @@ png = "0.18"
 # runtime (async-io): enabling `tokio` here would turn it on for Rune's zbus too.
 zbus = { version = "5.19", default-features = false, features = ["async-io"] }
 # Rune is pre-release: pin a rev of `dev` (never rewritten). Bump together with the patches below.
-rune = { git = "https://github.com/anomalyco/rune", rev = "18fa4e753f8f6cb94d000f904722a6d027740932" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "18fa4e753f8f6cb94d000f904722a6d027740932" }
+# Drop unused default features (`ogg-audio`, `svg`, `hunspell`, `png`) to skip symphonia, resvg and spellbook.
+rune = { git = "https://github.com/anomalyco/rune", rev = "18fa4e753f8f6cb94d000f904722a6d027740932", default-features = false, features = ["accessibility", "dbus", "embedded-fonts", "metal-backend", "wayland-csd-title"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "18fa4e753f8f6cb94d000f904722a6d027740932", default-features = false }
 # System notifications on macOS and Windows; Linux's go over D-Bus with `zbus`.
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "18fa4e753f8f6cb94d000f904722a6d027740932" }
 
@@ -171,3 +172,87 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Keep scrypt key derivation fast in debug builds and profile tests.
+[profile.dev.package.scrypt]
+opt-level = 2
+
+[profile.dev.package.salsa20]
+opt-level = 2
+
+[profile.dev.package.pbkdf2]
+opt-level = 2
+
+[profile.release]
+# Most third-party crates are cold setup, networking, OS glue or one-shot shader compilation;
+# -O1 eliminates debug overhead and runs core LLVM passes while compiling much faster, and
+# skipping ThinLocal LTO across CGUs cuts codegen time further. Setting -O1 here (rather than on
+# `package."*"`) lets `build-override` keep proc-macros and build scripts unoptimized.
+opt-level = 1
+lto = "off"
+
+[profile.release.build-override]
+opt-level = 0
+
+# Postden never plays audio/video (`rune-media`), and `naga` only translates a handful of built-in
+# WGSL shaders once at startup on non-Metal backends; skip LLVM optimization on both.
+[profile.release.package.rune-media]
+opt-level = 0
+[profile.release.package.naga]
+opt-level = 0
+
+# Keep workspace crates and hot rendering, text shaping, image decoding, SQLite and crypto at -O2.
+[profile.release.package.postden]
+opt-level = 2
+[profile.release.package.postden-ai]
+opt-level = 2
+[profile.release.package.postden-app]
+opt-level = 2
+[profile.release.package.postden-core]
+opt-level = 2
+[profile.release.package.postden-html]
+opt-level = 2
+[profile.release.package.postden-mail]
+opt-level = 2
+[profile.release.package.postden-secrets]
+opt-level = 2
+[profile.release.package.postden-store]
+opt-level = 2
+[profile.release.package.postden-transfer]
+opt-level = 2
+[profile.release.package.postden-update]
+opt-level = 2
+[profile.release.package.rune]
+opt-level = 2
+[profile.release.package.rune-gpu]
+opt-level = 2
+[profile.release.package.rune-text]
+opt-level = 2
+[profile.release.package.rune-taffy]
+opt-level = 2
+[profile.release.package.rune-image]
+opt-level = 2
+[profile.release.package.wgpu-core]
+opt-level = 2
+[profile.release.package.parley]
+opt-level = 2
+[profile.release.package.harfrust]
+opt-level = 2
+[profile.release.package.skrifa]
+opt-level = 2
+[profile.release.package.swash]
+opt-level = 2
+[profile.release.package.image]
+opt-level = 2
+[profile.release.package.moxcms]
+opt-level = 2
+[profile.release.package.libsqlite3-sys]
+opt-level = 2
+[profile.release.package.ring]
+opt-level = 2
+[profile.release.package.scrypt]
+opt-level = 2
+[profile.release.package.salsa20]
+opt-level = 2
+[profile.release.package.blake3]
+opt-level = 2

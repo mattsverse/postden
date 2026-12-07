@@ -12,7 +12,8 @@ mod data;
 use std::collections::BTreeSet;
 
 use ego_tree::NodeRef;
-use scraper::{Html, Node};
+
+use crate::parse::{Element, Html, Node};
 
 /// A mail provider whose apps are scored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -350,7 +351,7 @@ const ATTRIBUTES: &[&str] = &[
 fn walk(node: NodeRef<'_, Node>, found: &mut BTreeSet<String>) {
     for child in node.children() {
         match child.value() {
-            Node::Comment(_) => {
+            Node::Comment => {
                 found.insert("html-comments".to_owned());
             }
             Node::Element(element) => {
@@ -369,7 +370,7 @@ fn walk(node: NodeRef<'_, Node>, found: &mut BTreeSet<String>) {
     }
 }
 
-fn element_features(element: &scraper::node::Element, found: &mut BTreeSet<String>) {
+fn element_features(element: &Element, found: &mut BTreeSet<String>) {
     let mut styles = Vec::new();
     let mut add = |slug: String| {
         found.insert(slug);

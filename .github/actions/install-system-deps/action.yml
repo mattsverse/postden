@@ -7,4 +7,4 @@ runs:
     - name: Install Linux system dependencies
       if: runner.os == 'Linux'
       shell: bash
-      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev
+      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev lld
