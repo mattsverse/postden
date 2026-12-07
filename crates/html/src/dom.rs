@@ -5,7 +5,8 @@
 //! are dropped, and images become their alt text, so nothing is ever fetched.
 
 use ego_tree::NodeRef;
-use scraper::{Html, Node};
+
+use crate::parse::{Element, Html, Node};
 
 /// A paragraph-level piece of a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,7 +140,7 @@ pub(crate) fn is_safe_href(url: &str) -> bool {
 }
 
 /// Whether an element's inline style or attributes hide it.
-pub(crate) fn is_hidden(element: &scraper::node::Element) -> bool {
+pub(crate) fn is_hidden(element: &Element) -> bool {
     if element.attr("hidden").is_some() {
         return true;
     }
@@ -157,7 +158,7 @@ pub(crate) fn is_hidden(element: &scraper::node::Element) -> bool {
 }
 
 /// The inline style an element's `style` attribute gives, as `<span style="font-weight:bold">`.
-fn style_of(element: &scraper::node::Element) -> Vec<Style> {
+fn style_of(element: &Element) -> Vec<Style> {
     let Some(style) = element.attr("style") else {
         return Vec::new();
     };
@@ -190,7 +191,7 @@ fn style_of(element: &scraper::node::Element) -> Vec<Style> {
 }
 
 /// The text color an element's `style` attribute, or `<font color>`, gives.
-fn text_color(element: &scraper::node::Element) -> Option<[u8; 3]> {
+fn text_color(element: &Element) -> Option<[u8; 3]> {
     let style = element
         .attr("style")
         .unwrap_or_default()
@@ -330,7 +331,7 @@ impl Builder {
             Node::Text(text) => self.push(Inline::Text(collapse(text))),
             Node::Element(element) => self.element(node, element),
             Node::Document | Node::Fragment => self.children(node),
-            Node::Doctype(_) | Node::Comment(_) | Node::ProcessingInstruction(_) => {}
+            Node::Doctype | Node::Comment | Node::ProcessingInstruction => {}
         }
     }
 
@@ -351,7 +352,7 @@ impl Builder {
         }
     }
 
-    fn element(&mut self, node: NodeRef<'_, Node>, element: &scraper::node::Element) {
+    fn element(&mut self, node: NodeRef<'_, Node>, element: &Element) {
         let name = element.name();
         if SKIPPED.contains(&name) || is_hidden(element) {
             return;
@@ -367,7 +368,7 @@ impl Builder {
         }
     }
 
-    fn read_element(&mut self, node: NodeRef<'_, Node>, element: &scraper::node::Element) {
+    fn read_element(&mut self, node: NodeRef<'_, Node>, element: &Element) {
         let name = element.name();
         match name {
             "br" => self.push(Inline::Break),
