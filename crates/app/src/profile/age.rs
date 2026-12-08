@@ -220,7 +220,7 @@ fn scrypt_key(
         head.copy_from_slice(SCRYPT_SALT_LABEL);
         tail.copy_from_slice(salt);
     }
-    let params = ScryptParams::new(log_n, 8, 1, KEY_LEN)
+    let params = ScryptParams::new(log_n, 8, 1)
         .map_err(|_err| Error::Invalid("invalid scrypt parameters"))?;
     let mut key = Box::new([0_u8; KEY_LEN]);
     derive_scrypt(
@@ -356,7 +356,7 @@ fn parse_log_n(bytes: &[u8]) -> Result<u8, Error> {
 fn target_work_factor() -> u8 {
     let measure = |log_n: u8| -> Duration {
         let start = Instant::now();
-        if let Ok(params) = ScryptParams::new(log_n, 8, 1, KEY_LEN) {
+        if let Ok(params) = ScryptParams::new(log_n, 8, 1) {
             let mut out = [0_u8; KEY_LEN];
             let _derived = derive_scrypt(b"", b"", &params, &mut out).is_ok();
         }
