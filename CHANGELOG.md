@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.11.1](https://github.com/mattsverse/postden/compare/v0.11.0...v0.11.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **macos:** stop the Dock reporting Postden as not responding ([5902904](https://github.com/mattsverse/postden/commit/5902904f9a117e0bd9c35ea860471cf586c49ea8))
+
+
+### Performance Improvements
+
+* trim unused features and replace age and scraper ([334f8fd](https://github.com/mattsverse/postden/commit/334f8fde6d9424a47452e74471c046099375c6fd))
+
 ## [0.11.0](https://github.com/mattsverse/postden/compare/v0.10.0...v0.11.0) (2026-12-03)
 
 
