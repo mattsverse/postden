@@ -84,6 +84,10 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// An HTTPS client that checks certificates against the operating system's trust store, as
 /// Postden's mail connections do.
+#[expect(
+    deprecated,
+    reason = "ring stays the TLS backend: rustls deprecates its provider only for lacking post-quantum key exchange"
+)]
 fn client() -> Result<reqwest::Client> {
     let tls = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_safe_default_protocol_versions()?

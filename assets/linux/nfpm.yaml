@@ -59,7 +59,7 @@ contents:
     file_info:
       mode: 0644
 
-# Linked: glibc and libxkbcommon. Loaded at run time: Vulkan (the only Linux GPU backend), xcb,
+# Linked: glibc. Loaded at run time: libxkbcommon, Vulkan (the only Linux GPU backend), xcb,
 # fontconfig, and a Secret Service (such as GNOME Keyring) for passwords.
 overrides:
   deb:
