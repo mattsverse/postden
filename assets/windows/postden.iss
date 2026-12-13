@@ -7,8 +7,11 @@
 ;
 ; It installs for the current user only, under %LOCALAPPDATA%\Programs\Postden, so it never asks
 ; for administrator rights and Postden can update itself in place. crates/update finds an
-; installed copy by installer.txt next to postden.exe, and updates it by running the next
+; installed copy by Postden-installer.txt next to postden.exe, and updates it by running the next
 ; release's setup with /VERYSILENT /update=1.
+;
+; The folder may hold the user's own files, so every file the installer adds has a name only
+; Postden uses: installing never overwrites theirs, and uninstalling never deletes it.
 
 #ifndef Version
   #error Define Version, NumericVersion, Arch, Source, OutputDir and OutputBaseFilename
@@ -56,9 +59,9 @@ Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm
 [Files]
 Source: "{#Source}"; DestDir: "{app}"; DestName: "postden.exe"; Flags: ignoreversion
 Source: "postden.ico"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "Postden-LICENSE.txt"; Flags: ignoreversion
 ; Marks the copy as installed, so Postden updates it with the next release's setup.
-Source: "installer.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "Postden-installer.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 ; The AppUserModelID matches the one Postden takes, so the taskbar groups its window and
