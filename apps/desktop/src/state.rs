@@ -7802,10 +7802,17 @@ impl Mail {
         self.updater.phase = Phase::Idle;
     }
 
-    /// Restarts into the installed update.
+    /// Restarts into the installed update, or for a copy the Windows installer put in place,
+    /// starts the release's installer and quits for it: it starts the new version itself.
     pub(crate) fn restart_to_update(&mut self, tx: &mut Tx) {
-        if self.updater.phase == Phase::Ready {
-            tx.relaunch();
+        if self.updater.phase != Phase::Ready {
+            return;
+        }
+        match postden_update::finish(&self.updater.install) {
+            Ok(postden_update::Finish::Quit) => tx.quit(),
+            Ok(_) => tx.relaunch(),
+            // As a failed download is: a nightly is dropped if nightlies were turned off.
+            Err(error) => self.update_installed(Err(error)),
         }
     }
 

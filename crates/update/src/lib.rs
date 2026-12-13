@@ -7,7 +7,7 @@
 //!   update it or the user does, through Homebrew or their package manager.
 //! - [`install`]: downloads the newest release, checks it against the release's `SHA256SUMS`
 //!   (and on macOS, its Developer ID signature and notarization), and puts it in place of the
-//!   running copy, which picks it up once restarted.
+//!   running copy, which picks it up once restarted; [`finish`] says how to get there.
 
 mod install;
 mod release;
@@ -19,8 +19,8 @@ use rustls_platform_verifier::BuilderVerifierExt as _;
 use tokio_rustls::rustls::ClientConfig;
 use tokio_rustls::rustls::crypto::ring;
 
-pub use install::Install;
 use install::Platform;
+pub use install::{Finish, Install};
 pub use release::{Asset, Available, Release, Track};
 pub use version::{InvalidVersion, Version};
 
@@ -142,7 +142,7 @@ pub async fn install(
         return Err(Error::CantInstall);
     }
     let name = Platform::CURRENT
-        .and_then(|p| install::asset_name(release.version, p))
+        .and_then(|p| install::asset_name(release.version, p, &install))
         .ok_or(Error::NoAsset)?;
     let asset = release.asset(&name).ok_or(Error::NoAsset)?;
     let sums = release
@@ -191,4 +191,14 @@ pub async fn install(
     tokio::task::spawn_blocking(move || install::replace(&install, &archive))
         .await
         .map_err(|e| Error::Install(format!("the installer stopped: {e}")))?
+}
+
+/// Starts the last step of the update [`install`] put in place for `install`, and says what the
+/// app does next: restart, or quit for the Windows installer, which starts the new version.
+///
+/// # Errors
+///
+/// Returns an error when the Windows installer can't be started.
+pub fn finish(install: &Install) -> Result<Finish> {
+    install::finish(install)
 }

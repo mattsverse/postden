@@ -41,6 +41,8 @@ sudo dnf install ./postden-<version>-1.x86_64.rpm     # or .aarch64
 
 The packages add Postden to the app menu. It needs a Vulkan driver, and a Secret Service such as GNOME Keyring to store passwords.
 
+On Windows 10 and 11, run `postden-<version>-x86_64-pc-windows-msvc-setup.exe` (or `aarch64` for Arm) from the latest release. It installs for your account only, without administrator rights, under `%LOCALAPPDATA%\Programs\Postden`, adds Postden to the Start menu (and optionally the desktop), and can be removed from **Settings → Apps**. It's unsigned, so SmartScreen asks you to confirm the first time (**More info → Run anyway**). Silent installs take Inno Setup's usual `/VERYSILENT`. The `.zip` archives are still there for a portable copy.
+
 ## Updates
 
 Postden checks GitHub for a new release when it starts and once a day; turn that off, or check by hand, under **Settings → Updates**. A new release is announced with the changelog of every version since yours (the release notes release-please writes). **Skip this version** stops automatic checks from announcing it again.
@@ -48,6 +50,7 @@ Postden checks GitHub for a new release when it starts and once a day; turn that
 How it updates depends on how it was installed:
 
 - **macOS app** (from the DMG, the zip, or the Homebrew cask): Postden downloads the release's zip, checks it against the release's `SHA256SUMS`, confirms with `codesign` and `spctl` that it's signed by the same Developer ID team and notarized, replaces the app bundle, and restarts.
+- **Windows installer**: it downloads the next release's setup, checks it against `SHA256SUMS`, and on **Restart now** runs it silently and quits; the setup replaces Postden and starts the new version, so the version Windows lists stays right.
 - **Linux or Windows archive**: it downloads the archive, checks it against `SHA256SUMS`, and replaces the binary (on Windows with [self-replace](https://crates.io/crates/self-replace)). These builds are unsigned, so the checksum, fetched over HTTPS from the same release, is the only check.
 - **Homebrew formula** (Linux): it says to run `brew upgrade postden`.
 - **.deb or .rpm** (a binary under `/usr`): it links to the release page.
@@ -78,11 +81,12 @@ The compose window scores a message's markup against [caniemail.com](https://www
 
 - **macOS**: a universal `Postden.app`, signed with Developer ID, notarized and stapled (as a DMG and a zip)
 - **Linux and Windows** (x86_64 and aarch64): unsigned archives with the desktop binary
+- **Windows** (x86_64 and aarch64): unsigned per-user installers, compiled with [Inno Setup](https://jrsoftware.org/isinfo.php) from `assets/windows/postden.iss` by `scripts/installer-windows.sh`
 - **Linux** (x86_64 and aarch64): `.deb` and `.rpm` packages, built with [nfpm](https://nfpm.goreleaser.com) from `assets/linux/nfpm.yaml`
 
 It then uploads them along with `SHA256SUMS`, publishes the release, and points `Formula/postden.rb` and `Casks/postden.rb` in [mattsverse/homebrew-tap](https://github.com/mattsverse/homebrew-tap) at it (`.github/workflows/homebrew.yml`, which `scripts/release.py formula` and `scripts/release.py cask` write from the published `SHA256SUMS`). To redo only the tap update, run the Publish Homebrew formula and cask workflow with the tag.
 
-The bundle identifier, `com.matteogassend.postden`, is set in `assets/macos/Info.plist`, `APP_ID` in `apps/desktop/src/main.rs` (the Linux window's app id), and the name of `assets/linux/com.matteogassend.postden.desktop`; change them together. To retry a failed release, run the Release workflow manually with the existing tag; assets can be replaced only while the release is still a draft.
+The bundle identifier, `com.matteogassend.postden`, is set in `assets/macos/Info.plist`, `APP_ID` in `apps/desktop/src/main.rs` (the Linux window's app id and the Windows AppUserModelID), `AppId` in `assets/windows/postden.iss` (its shortcuts'), and the name of `assets/linux/com.matteogassend.postden.desktop`; change them together. The installer's own `AppId` GUID must never change: Windows finds earlier installs by it. To retry a failed release, run the Release workflow manually with the existing tag; assets can be replaced only while the release is still a draft.
 
 Repository secrets:
 
