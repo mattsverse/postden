@@ -41,7 +41,7 @@ sudo dnf install ./postden-<version>-1.x86_64.rpm     # or .aarch64
 
 The packages add Postden to the app menu. It needs a Vulkan driver, and a Secret Service such as GNOME Keyring to store passwords.
 
-On Windows 10 and 11, run `postden-<version>-x86_64-pc-windows-msvc-setup.exe` (or `aarch64` for Arm) from the latest release. It installs for your account only, without administrator rights, under `%LOCALAPPDATA%\Programs\Postden`, adds Postden to the Start menu (and optionally the desktop), and can be removed from **Settings → Apps**. It's unsigned, so SmartScreen asks you to confirm the first time (**More info → Run anyway**). Silent installs take Inno Setup's usual `/VERYSILENT`. The `.zip` archives are still there for a portable copy.
+On Windows 10 and 11, run `postden-<version>-x86_64-pc-windows-msvc-setup.exe` (or `aarch64` for Arm) from the latest release. It installs for your account only, without administrator rights, under `%LOCALAPPDATA%\Programs\Postden`, adds Postden to the Start menu (and optionally the desktop), and can be removed from **Settings → Apps**. It's unsigned, so SmartScreen asks you to confirm the first time (**More info → Run anyway**). Silent installs take Inno Setup's usual `/VERYSILENT`. The `.zip` archives are still there for a portable copy; releases up to 0.11.1 have only those, so for them unzip the archive and run `postden.exe`.
 
 ## Updates
 
@@ -86,7 +86,7 @@ The compose window scores a message's markup against [caniemail.com](https://www
 
 It then uploads them along with `SHA256SUMS`, publishes the release, and points `Formula/postden.rb` and `Casks/postden.rb` in [mattsverse/homebrew-tap](https://github.com/mattsverse/homebrew-tap) at it (`.github/workflows/homebrew.yml`, which `scripts/release.py formula` and `scripts/release.py cask` write from the published `SHA256SUMS`). To redo only the tap update, run the Publish Homebrew formula and cask workflow with the tag.
 
-The bundle identifier, `com.matteogassend.postden`, is set in `assets/macos/Info.plist`, `APP_ID` in `apps/desktop/src/main.rs` (the Linux window's app id and the Windows AppUserModelID), `AppId` in `assets/windows/postden.iss` (its shortcuts'), and the name of `assets/linux/com.matteogassend.postden.desktop`; change them together. The installer's own `AppId` GUID must never change: Windows finds earlier installs by it. To retry a failed release, run the Release workflow manually with the existing tag; assets can be replaced only while the release is still a draft.
+The bundle identifier, `com.matteogassend.postden`, is set in `assets/macos/Info.plist`, `APP_ID` in `apps/desktop/src/main.rs` (the Linux window's app id and the Windows AppUserModelID), `AppId` in `assets/windows/postden.iss` (its shortcuts'), and the name of `assets/linux/com.matteogassend.postden.desktop`; change them together. The installer's own `AppId` GUID must never change: Windows finds earlier installs by it. To retry a failed release, run the Release workflow manually with the existing tag; assets can be replaced only while the release is still a draft. For a tag from before the Windows installer (0.11.1 and earlier), run the tag's own workflow, as `main`'s builds installers and expects their assets: `gh workflow run release.yml --ref v0.11.1 -f tag=v0.11.1`, with your tag in both places.
 
 Repository secrets:
 
