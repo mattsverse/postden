@@ -31,9 +31,18 @@ impl CommandStore {
         };
         let mut cmd = Command::new(shell);
         cmd.arg(flag).arg(&self.command);
+        // Release builds on Windows have no console, so `cmd` would open one of its own, flashing
+        // a window each time a password is read.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, CREATE_NO_WINDOW);
         cmd
     }
 }
+
+/// Starts a console program without a console window (`CREATE_NO_WINDOW`); its output still
+/// reaches the pipes it's given.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 impl SecretStore for CommandStore {
     fn get(&self, key: &SecretKey) -> Result<Option<SecretString>, SecretError> {
