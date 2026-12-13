@@ -119,7 +119,7 @@ impl Install {
 }
 
 /// The file Postden's Windows installer puts next to the program (`assets/windows`).
-const INSTALLER_MARKER: &str = "installer.txt";
+const INSTALLER_MARKER: &str = "Postden-installer.txt";
 
 /// How the executable at `exe`, with symlinks resolved, was installed on `platform`;
 /// `installed` when the Windows installer's marker sits next to it.

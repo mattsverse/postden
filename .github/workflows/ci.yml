@@ -112,3 +112,51 @@ jobs:
           printf placeholder > "$RUNNER_TEMP/postden.exe"
           bash scripts/installer-windows.sh x86_64-pc-windows-msvc "$RUNNER_TEMP/postden.exe"
           bash scripts/installer-windows.sh aarch64-pc-windows-msvc "$RUNNER_TEMP/postden.exe"
+      # Installs the x64 setup silently into a folder that already holds the user's own files,
+      # checks what it put there and registered, then uninstalls it and checks that only the
+      # user's files are left. In pwsh: Git Bash would rewrite `/VERYSILENT` as a path.
+      - name: Check the Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'Postden install'
+          $mine = 'LICENSE.txt', 'installer.txt', 'README.md'
+          New-Item -ItemType Directory $dir | Out-Null
+          foreach ($f in $mine) { Set-Content (Join-Path $dir $f) "the user's $f" }
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{D1615F60-BA48-407E-B136-0A9FF5C54645}_is1'
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Postden.lnk'
+          $quiet = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          function Assert($ok, $what) { if (-not $ok) { throw "Failed: $what" } }
+          function Assert-Mine {
+            foreach ($f in $mine) {
+              Assert ((Get-Content -Raw (Join-Path $dir $f)).TrimEnd() -eq "the user's $f") "the user's $f is untouched"
+            }
+          }
+
+          $setup = (Resolve-Path 'dist/postden-0.0.0-ci-x86_64-pc-windows-msvc-setup.exe').Path
+          $run = Start-Process $setup -ArgumentList ($quiet + "/DIR=`"$dir`"") -Wait -PassThru
+          Assert ($run.ExitCode -eq 0) "setup exits with 0, not $($run.ExitCode)"
+          foreach ($f in 'postden.exe', 'postden.ico', 'Postden-LICENSE.txt', 'Postden-installer.txt') {
+            Assert (Test-Path (Join-Path $dir $f)) "$f is installed"
+          }
+          Assert-Mine
+          Assert (Test-Path $shortcut) 'the Start menu shortcut exists'
+          $entry = Get-ItemProperty $key
+          Assert ($entry.DisplayVersion -eq '0.0.0-ci') "DisplayVersion is 0.0.0-ci, not $($entry.DisplayVersion)"
+          Assert ($entry.InstallLocation.TrimEnd('\') -eq $dir) "InstallLocation is $dir, not $($entry.InstallLocation)"
+
+          # The uninstaller runs a copy of itself from the temporary directory and may return
+          # before it's done: wait for its registration and its files to go.
+          $uninstaller = $entry.UninstallString.Trim('"')
+          $run = Start-Process $uninstaller -ArgumentList $quiet -Wait -PassThru
+          Assert ($run.ExitCode -eq 0) "the uninstaller exits with 0, not $($run.ExitCode)"
+          $deadline = (Get-Date).AddMinutes(2)
+          while ((Test-Path $key) -or (Test-Path $uninstaller)) {
+            Assert ((Get-Date) -lt $deadline) 'the uninstaller finishes within 2 minutes'
+            Start-Sleep -Seconds 1
+          }
+          Assert (-not (Test-Path $shortcut)) 'the Start menu shortcut is removed'
+          $left = @(Get-ChildItem $dir -Force | ForEach-Object Name | Sort-Object)
+          Assert (($left -join ',') -eq (($mine | Sort-Object) -join ',')) "only the user's files are left, not: $left"
+          Assert-Mine
