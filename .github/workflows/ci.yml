@@ -102,3 +102,13 @@ jobs:
         run: |
           plutil -lint assets/macos/Info.plist
           bash scripts/bundle-macos.sh --dev
+      # Compiles the installer script around a placeholder binary, so a mistake in it shows up
+      # here rather than in the release.
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        env:
+          VERSION: 0.0.0-ci
+        run: |
+          printf placeholder > "$RUNNER_TEMP/postden.exe"
+          bash scripts/installer-windows.sh x86_64-pc-windows-msvc "$RUNNER_TEMP/postden.exe"
+          bash scripts/installer-windows.sh aarch64-pc-windows-msvc "$RUNNER_TEMP/postden.exe"
