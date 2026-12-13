@@ -237,8 +237,41 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Compile both architectures' installers from the build jobs' archives. Inno Setup ships with the
+  # x64 image only; its setups are architecture-neutral programs packing the arm64 or x64 binary.
+  windows-installer:
+    needs: [metadata, build]
+    if: needs.metadata.outputs.state != 'published'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*-windows-msvc
+          path: archives
+          merge-multiple: true
+      - name: Compile the installers
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          for target in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
+            name="postden-$VERSION-$target"
+            unzip -q "archives/$name.zip" -d unpacked
+            bash scripts/installer-windows.sh "$target" "unpacked/$name/postden.exe"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows-installers
+          path: dist/postden-*-setup.exe
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
-    needs: [metadata, build, macos]
+    needs: [metadata, build, macos, windows-installer]
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
@@ -262,8 +295,9 @@ jobs:
           cd dist
           shopt -s nullglob
           assets=(Postden-* postden-* postden_*)
-          # 2 macOS artifacts, one archive per Linux/Windows target, and a .deb and .rpm per Linux target.
-          [[ "${#assets[@]}" == 10 ]] || { echo "Expected 10 assets, got: ${assets[*]}" >&2; exit 1; }
+          # 2 macOS artifacts, one archive per Linux/Windows target, a .deb and .rpm per Linux target,
+          # and an installer per Windows target.
+          [[ "${#assets[@]}" == 12 ]] || { echo "Expected 12 assets, got: ${assets[*]}" >&2; exit 1; }
           sha256sum "${assets[@]}" > SHA256SUMS
           cat SHA256SUMS
           # Nightlies are pre-releases, never the latest, noting everything since the last release.

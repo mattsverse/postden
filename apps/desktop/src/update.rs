@@ -146,6 +146,10 @@ impl Updater {
                 format!("Downloading Postden {v}… {percent}%")
             }
             (Phase::Downloading(_), Some(v)) => format!("Downloading Postden {v}…"),
+            // The Windows installer runs only on restart: until then, nothing is installed.
+            (Phase::Ready, Some(v)) if matches!(self.install, Install::Installer { .. }) => {
+                format!("Postden {v} is downloaded. Restart to install it.")
+            }
             (Phase::Ready, Some(v)) => {
                 format!("Postden {v} is installed. Restart to start using it.")
             }

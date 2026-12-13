@@ -5,6 +5,10 @@
 //! Closing the window keeps the app running in the tray (the Dock on macOS), the app's icon
 //! shows how much mail is unread, and new mail is announced with a system notification.
 
+// Release builds on Windows are GUI programs, so starting one from the Start menu doesn't open a
+// console window too. Debug builds keep their console for the headless tooling's output.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod account_settings;
 mod commands;
 mod compose;

@@ -1,0 +1,2 @@
+This copy of Postden was installed with its Windows installer, and updates by running the next
+release's installer. Remove it from Settings > Apps.
