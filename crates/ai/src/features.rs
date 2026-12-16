@@ -1,6 +1,7 @@
 //! What a message is judged by: who sent it and to whom, the words of its subject, and the words
 //! its body begins with if it was downloaded, each as a hashed feature.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use postden_core::message::Envelope;
@@ -24,14 +25,16 @@ pub(crate) fn hash(kind: &str, value: &str) -> u64 {
 
 /// The lowercase words of `text`: runs of letters and digits, of a usable length. Numbers are
 /// all one word, as which number rarely matters.
-fn words(text: &str) -> impl Iterator<Item = String> + '_ {
+fn words(text: &str) -> impl Iterator<Item = Cow<'_, str>> + '_ {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|w| WORD_LEN.contains(&w.chars().count()))
         .map(|w| {
             if w.chars().all(|c| c.is_ascii_digit()) {
-                "#".to_owned()
+                Cow::Borrowed("#")
+            } else if w.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
+                Cow::Borrowed(w)
             } else {
-                w.to_lowercase()
+                Cow::Owned(w.to_lowercase())
             }
         })
 }

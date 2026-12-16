@@ -57,6 +57,12 @@ How it updates depends on how it was installed:
 
 Debug builds check for updates but never install one. The code is in `crates/update`; it relies on the asset names in `.github/workflows/release.yml`, so keep them in sync.
 
+## Try sorting with synthetic mail
+
+Run `uv run scripts/demo_mail.py` on macOS to build and open a temporary **Sandbox** account. It uses a local IMAP server, a dummy password and a fresh database. The classifier learns from 40 inbox messages and 40 filed receipts. New receipts and ordinary notes alternate every 15 seconds. Try **Review** or **Move back** when a receipt is filed.
+
+The sandbox has no outbound mail delivery. Quit the sandbox window with ⌘Q to stop the local servers and discard its profile. Run the command again for a fresh training set.
+
 ## Toolchains
 
 `mise.toml` pins Rust, Python, lefthook and nfpm, and `mise.lock` pins their checksums for every CI platform. Run `mise install` locally; CI installs the same versions with `jdx/mise-action` and fails if the lockfile is out of date. After changing a version, refresh the lockfile with the command in `mise.toml`.

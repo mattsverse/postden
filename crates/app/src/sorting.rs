@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use postden_ai::{Class, Example, FEATURES, Kind, Learning, SETTLED_AFTER, Weight, sort};
@@ -23,9 +23,10 @@ use crate::settings::Settings;
 
 /// How much of a body is learned from, in characters.
 const TEXT_CHARS: usize = 4000;
-/// How long the sorter waits once asked, so mail saved in a burst, as when every mailbox syncs at
-/// start, is learned from once.
-const SETTLE: Duration = Duration::from_millis(300);
+/// Sort after a short gap between writes, even for an isolated change. Bound the
+/// wait from the first request so a busy sync can't starve predictions.
+const QUIET: Duration = Duration::from_millis(40);
+const MAX_WAIT: Duration = Duration::from_millis(300);
 /// What [`Sorter`] says of the inbox messages it tagged.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Sorted {
@@ -85,8 +86,12 @@ impl Sorter {
 fn run(mut store: Store, asked: &Receiver<()>, sorted: &impl Fn(u64, Sorted)) {
     let mut learner = Learner::default();
     while asked.recv().is_ok() {
-        std::thread::sleep(SETTLE);
-        while asked.try_recv().is_ok() {}
+        let start = Instant::now();
+        while let Some(left) = MAX_WAIT.checked_sub(start.elapsed()) {
+            if asked.recv_timeout(QUIET.min(left)).is_err() {
+                break;
+            }
+        }
         // Unreadable, the cache is tried again when next asked; the tags shown stay as they were.
         if let Ok(Some(tags)) = learner.sort(&mut store, Timestamp::now().as_second())
             && let Some((generation, _)) = &learner.kept
@@ -675,7 +680,7 @@ mod tests {
         let tags = rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(tags.contains_key(&receipt(me)), "{tags:?}");
         assert!(
-            rx.recv_timeout(SETTLE * 3).is_err(),
+            rx.recv_timeout(MAX_WAIT * 3).is_err(),
             "the second ask came while settling"
         );
         drop(sorter);
