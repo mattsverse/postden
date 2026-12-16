@@ -53,7 +53,7 @@ jobs:
         with:
           version: 2026.11.6
           # Python runs the release helper checks (Linux) and bundles the app (macOS).
-          install_args: ${{ runner.os == 'Windows' && 'rust' || 'rust python' }}
+          install_args: ${{ runner.os == 'Windows' && 'rust mr-boxington' || 'rust mr-boxington python' }}
       - name: Configure fast linker
         run: |
           case "$RUNNER_OS" in
@@ -69,11 +69,15 @@ jobs:
               done
               ;;
           esac
-      # A fixed key, not the job id, so renaming the job doesn't start every OS from a cold cache.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The default key includes the commit SHA. Keep one baseline per toolchain and dependency
+      # set so source-only merges skip repacking the entire target tree. Only main saves it.
+      - uses: jdx/mr-boxington-action@00e19edad7cad5629639829cac4076ef979148eb # v1.7.5
+        id: rust-cache
+        env:
+          PREFIX: mbx-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml') }}-
         with:
-          shared-key: check
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-key: ${{ env.PREFIX }}${{ hashFiles('**/Cargo.toml', 'Cargo.lock') }}
+          restore-keys: ${{ env.PREFIX }}
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
@@ -87,11 +91,11 @@ jobs:
           echo "CLIPPY_ARGS=-D__CLIPPY_HACKERY__warnings__CLIPPY_HACKERY__" >> "$GITHUB_ENV"
       # Build the desktop binary too, including code excluded from the test harness.
       - name: Build and lint
-        run: cargo build --workspace --all-targets --locked
+        run: mbx build --workspace --all-targets --locked
       - name: Test
         run: |
-          cargo test --workspace --all-targets --locked
-          cargo test --workspace --doc --locked
+          mbx test --workspace --all-targets --locked
+          mbx test --workspace --doc --locked
       - name: Check release helpers
         if: runner.os == 'Linux'
         run: |
@@ -105,7 +109,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           plutil -lint assets/macos/Info.plist
-          bash scripts/bundle-macos.sh --dev
+          bash scripts/bundle-macos.sh --from-binaries target/debug/postden
           codesign --verify --deep --strict dist/Postden.app
       # Compiles the installer script around a placeholder binary, so a mistake in it shows up
       # here rather than in the release.
@@ -171,3 +175,7 @@ jobs:
           $left = @(Get-ChildItem $dir -Force | ForEach-Object Name | Sort-Object)
           Assert (($left -join ',') -eq (($mine | Sort-Object) -join ',')) "only the user's files are left, not: $left"
           Assert-Mine
+
+      - name: Keep only dependencies in the Rust cache
+        if: steps.rust-cache.outputs.cache-save-eligible == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
+        run: cargo clean --workspace --locked

@@ -68,6 +68,7 @@ jobs:
     if: needs.plan.outputs.tag != ''
     permissions:
       contents: write
+      actions: read
     uses: ./.github/workflows/release.yml
     with:
       tag: ${{ needs.plan.outputs.tag }}

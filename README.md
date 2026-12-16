@@ -61,6 +61,10 @@ Debug builds check for updates but never install one. The code is in `crates/upd
 
 `mise.toml` pins Rust, Python, lefthook and nfpm, and `mise.lock` pins their checksums for every CI platform. Run `mise install` locally; CI installs the same versions with `jdx/mise-action` and fails if the lockfile is out of date. After changing a version, refresh the lockfile with the command in `mise.toml`.
 
+CI uses Mr. Boxington to restore Cargo dependencies. Only successful pushes to `main` save a baseline. Pull requests can reuse it.
+
+Release builds keep separate dependency archives for 14 days. They check the target, toolchain, workspace manifests and locked dependencies, ignoring workspace version bumps. Published builds can reuse archives only from successful scheduled nightlies and release-please pushes on `main` in this repository. Test builds use separate archives from manual runs on the same branch. Postden’s own crates always rebuild, including the version and Google client settings. A missing or unreadable archive falls back to a clean build.
+
 ## Gmail (Google sign-in)
 
 Gmail accounts sign in with Google in the browser (OAuth 2.0 with PKCE and a loopback redirect) and log in to IMAP and SMTP with `XOAUTH2`; no app password is needed. In the desktop app, press **Sign in with Google** on the add-account form. Run it again to sign in anew if Google ever asks.
