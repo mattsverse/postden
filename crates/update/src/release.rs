@@ -31,7 +31,7 @@ pub(crate) struct Listed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     pub version: Version,
-    /// Its changelog, in Markdown, as release-please wrote it.
+    /// Its changelog, in Markdown.
     pub notes: String,
     /// Its page on GitHub, where every download is.
     pub page: String,
@@ -43,6 +43,19 @@ impl Release {
     #[must_use]
     pub fn asset(&self, name: &str) -> Option<&Asset> {
         self.assets.iter().find(|a| a.name == name)
+    }
+    /// GitHub folds the original list under the highlights. Link to it from the dialog.
+    fn dialog_notes(&self) -> String {
+        if let Some((summary, details)) = self.notes.split_once("\n<details>")
+            && details
+                .trim_start()
+                .starts_with("<summary>Full changelog</summary>")
+            && details.trim_end().ends_with("</details>")
+            && !summary.trim().is_empty()
+        {
+            return format!("{}\n\n[Full changelog]({})", summary.trim_end(), self.page);
+        }
+        self.notes.clone()
     }
 }
 
@@ -82,7 +95,7 @@ pub struct Available {
     pub current: Version,
     /// The newest release, the one to update to.
     pub latest: Release,
-    /// Every release since `current`, newest first: its version and changelog.
+    /// Versions and changelogs, newest first, omitting nightlies a newer entry covers.
     pub changes: Vec<(Version, String)>,
 }
 
@@ -94,7 +107,7 @@ impl Available {
             .iter()
             .map(|(version, notes)| {
                 let notes = notes.trim();
-                // release-please's notes open with their own version heading.
+                // Stable releases and incremental nightlies have their own version headings.
                 if notes.is_empty() {
                     format!("## {version}\n\nNo changes were noted.")
                 } else if notes.starts_with('#') {
@@ -134,10 +147,21 @@ pub(crate) fn newer(listed: Vec<Listed>, current: Version, track: Track) -> Opti
         .collect();
     releases.sort_by_key(|r| std::cmp::Reverse(r.version));
     releases.dedup_by_key(|r| r.version);
-    let changes = releases
-        .iter()
-        .map(|r| (r.version, r.notes.clone()))
-        .collect();
+    // New nightlies start with a version heading and cover just one build. The first
+    // legacy nightly or stable release already covers all nightlies before it.
+    let mut changes = Vec::new();
+    let mut include_nightlies = true;
+    for r in &releases {
+        if r.version.is_nightly() {
+            if !include_nightlies {
+                continue;
+            }
+            include_nightlies = r.notes.lines().next() == Some(&format!("## {}", r.version));
+        } else {
+            include_nightlies = false;
+        }
+        changes.push((r.version, r.dialog_notes()));
+    }
     let latest = releases.into_iter().next()?;
     Some(Available {
         current,
@@ -243,6 +267,104 @@ mod tests {
             latest("0.2.1-nightly.202611180300", Track::Stable),
             None,
             "back on stable, a nightly waits for the next release rather than going back"
+        );
+    }
+
+    #[test]
+    fn highlights_link_to_each_full_changelog_and_keep_skipped_nightlies() {
+        let releases = ["0.6.1-nightly.2", "0.6.1-nightly.1", "0.6.0"].map(|version| {
+            let body = format!(
+                "## {version}\r\n\r\n- Highlight\r\n\r\n<details>\r\n<summary>Full changelog</summary>\r\n\r\n* original\r\n\r\n</details>\r\n"
+            );
+            Listed {
+                prerelease: version.contains("nightly"),
+                ..listed(&format!("v{version}"), &body)
+            }
+        });
+        let available = newer(releases.into(), v("0.5.0"), Track::Nightly).unwrap();
+        assert_eq!(available.changes.len(), 3);
+        for (version, notes) in available.changes {
+            assert_eq!(
+                notes,
+                format!(
+                    "## {version}\r\n\r\n- Highlight\n\n[Full changelog](https://github.com/mattsverse/postden/releases/tag/v{version})"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn unrelated_details_are_left_alone() {
+        let body = "## 0.6.0\n\n<details>\n<summary>Installation</summary>\n\nHelp\n</details>";
+        let available = newer(vec![listed("v0.6.0", body)], v("0.5.0"), Track::Stable).unwrap();
+        assert_eq!(available.changelog(), body);
+    }
+
+    #[test]
+    fn incremental_nightlies_keep_skipped_changes_until_the_first_cumulative_entry() {
+        let nightly = |tag, body| Listed {
+            prerelease: true,
+            ..listed(tag, body)
+        };
+        let releases = vec![
+            nightly("v0.6.1-nightly.2", "## What's Changed\n* a\n* b"),
+            nightly("v0.6.1-nightly.4", "## 0.6.1-nightly.4\n\n* d"),
+            nightly("v0.6.1-nightly.1", "## What's Changed\n* a"),
+            nightly("v0.6.1-nightly.3", "## 0.6.1-nightly.3\r\n\r\n* c"),
+            listed("v0.6.0", "## 0.6.0\n\n* stable"),
+            nightly("v0.5.1-nightly.1", "## 0.5.1-nightly.1\n\n* stable"),
+        ];
+        let notes = |current| {
+            newer(releases.clone(), v(current), Track::Nightly)
+                .unwrap()
+                .changelog()
+        };
+        let recent = "## 0.6.1-nightly.4\n\n* d\n\n## 0.6.1-nightly.3\r\n\r\n* c";
+        assert_eq!(notes("0.6.1-nightly.2"), recent);
+        assert_eq!(
+            notes("0.5.0"),
+            format!("{recent}\n\n## What's Changed\n* a\n* b\n\n## 0.6.0\n\n* stable")
+        );
+    }
+
+    #[test]
+    fn older_nightlies_notes_are_not_repeated() {
+        let nightly = |tag, body| Listed {
+            prerelease: true,
+            ..listed(tag, body)
+        };
+        // Legacy nightlies run from the last release, so the newer one lists both changes.
+        let changes = |releases, current| {
+            newer(releases, v(current), Track::Nightly)
+                .unwrap()
+                .changes
+                .into_iter()
+                .map(|c| c.0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            changes(
+                vec![
+                    nightly("v0.6.1-nightly.202612131617", "* a\n* b"),
+                    nightly("v0.6.1-nightly.202612131527", "* a"),
+                ],
+                "0.6.1-nightly.202612121544"
+            ),
+            [v("0.6.1-nightly.202612131617")],
+            "the newest nightly covers the older one"
+        );
+        assert_eq!(
+            changes(
+                vec![
+                    nightly("v0.6.1-nightly.202612131617", "* c"),
+                    listed("v0.6.0", "## 0.6.0\n\n* a\n* b"),
+                    nightly("v0.6.0-nightly.202612101200", "* a"),
+                    listed("v0.5.1", "## 0.5.1\n\n* z"),
+                ],
+                "0.5.0"
+            ),
+            [v("0.6.1-nightly.202612131617"), v("0.6.0"), v("0.5.1")],
+            "releases keep their notes; a release covers the nightlies before it"
         );
     }
 

@@ -133,7 +133,13 @@ rm -f "$dmg"
 # hdiutil underestimates APFS volume sizes from -srcfolder, so size it explicitly.
 size_mb=$(( $(du -sm "$private_dir/image" | cut -f1) + 50 ))
 hdiutil create -volname Postden -srcfolder "$private_dir/image" -size "${size_mb}m" -fs APFS -format UDZO "$dmg"
-hdiutil verify "$dmg"
+# The runner can briefly hold the newly created image open. Always require a
+# successful verification before signing, even on the last attempt.
+for delay in 1 2 4 8 0; do
+  if hdiutil verify "$dmg"; then break; fi
+  if [[ "$delay" == 0 ]]; then exit 1; fi
+  sleep "$delay"
+done
 codesign --sign "$identity" --keychain "$keychain" --timestamp "$dmg"
 notarize "$dmg" dmg
 staple "$dmg"

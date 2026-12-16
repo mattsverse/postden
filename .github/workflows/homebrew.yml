@@ -56,9 +56,6 @@ jobs:
           ref: main
           path: tap
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-      - name: Verify tap push access without changing it
-        working-directory: tap
-        run: git push --dry-run origin HEAD:main
       # The checksums come from the published release, so the tap can't point at assets
       # that were never published or have since changed.
       - name: Write the formula and cask from the published release
@@ -86,6 +83,11 @@ jobs:
             exit 0
           fi
           git commit -m "postden ${RELEASE_TAG#v}"
-          # Other projects' release workflows push to the same tap.
-          git pull --rebase origin main
-          git push origin HEAD:main
+          # Other projects publish to the same tap. Retry a lost push race.
+          for attempt in 1 2 3; do
+            git pull --rebase origin main
+            if git push origin HEAD:main; then exit 0; fi
+            if [[ "$attempt" != 3 ]]; then sleep $((attempt * 10)); fi
+          done
+          echo '::error::Could not push to mattsverse/homebrew-tap.' >&2
+          exit 1

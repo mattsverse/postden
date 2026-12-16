@@ -679,6 +679,12 @@ mod tests {
             "the second ask came while settling"
         );
         drop(sorter);
+        // The worker drops its callback after run returns and closes its SQLite
+        // connection. Windows cannot remove the database while it is still open.
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(10)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
         drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -14,7 +14,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 # A nightly build of the next patch release; the updater (crates/update) reads the same form.
-NIGHTLY = re.compile(rf"({VERSION.pattern})-nightly\.([1-9][0-9]*)")
+NIGHTLY = re.compile(rf"(?P<version>{VERSION.pattern})-nightly\.(?P<build>[1-9][0-9]*)")
 # The workspace crate names release-please bumps in Cargo.lock.
 LOCK_NAME = re.compile(r"@\.name\.value == '([^']+)'")
 REPOSITORY = "mattsverse/postden"
@@ -56,7 +56,7 @@ def tag_version(tag, version):
     if tag == f"v{version}":
         return version
     nightly = NIGHTLY.fullmatch(tag.removeprefix("v")) if tag.startswith("v") else None
-    if nightly and nightly.group(1) == next_patch(version):
+    if nightly and nightly["version"] == next_patch(version):
         return tag.removeprefix("v")
     raise ValueError(
         f"Release tag {tag!r} must match Cargo.toml: v{version}, or v{next_patch(version)}-nightly.N"

@@ -1,4 +1,5 @@
 name: Release
+run-name: ${{ inputs.tag && format('Release {0}', inputs.tag) || format('Test release builds on {0}', github.ref_name) }}
 
 on:
   workflow_call:
@@ -20,6 +21,8 @@ on:
         required: true
       RELEASE_PLEASE_TOKEN:
         required: true
+      OPENAI_API_KEY:
+        required: false
       HOMEBREW_TAP_TOKEN:
         required: true
       GOOGLE_OAUTH_CLIENT_ID:
@@ -29,14 +32,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag to build or retry (for example v0.1.0 or v0.1.1-nightly.202611180300)
+        description: Existing tag to publish or retry. Leave empty to test the selected ref without publishing.
         type: string
-        required: true
+        required: false
 
 # Serialize releases so two tags cannot race on the same draft.
 concurrency:
-  group: postden-release
-  cancel-in-progress: false
+  group: ${{ inputs.tag && 'postden-release' || format('test-release-{0}', github.ref) }}
+  queue: max
 
 permissions:
   contents: read
@@ -44,7 +47,9 @@ permissions:
 env:
   # Toolchains come from mise.toml; fail if mise.lock doesn't pin them.
   MISE_LOCKED: "1"
+  MISE_AUTO_INSTALL: "false"
   RELEASE_TAG: ${{ inputs.tag }}
+  SOURCE_REF: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 
@@ -64,9 +69,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: ${{ env.SOURCE_REF }}
           persist-credentials: false
-      # Release jobs skip caches so a poisoned cache can't reach shipped binaries.
+      # Tool installs never restore CI caches. Only trusted builds supply dependencies.
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           version: 2026.11.6
@@ -77,21 +82,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [[ -z "$RELEASE_TAG" ]]; then
+            echo "version=$(python3 scripts/release.py version)" >> "$GITHUB_OUTPUT"
+            echo "state=test" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           version="$(python3 scripts/release.py version --tag "$RELEASE_TAG")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          # A nightly is a pre-release of the next patch; its notes start at the release before it.
+          # A nightly is a pre-release of the next patch.
           [[ "$version" == *-nightly.* ]] && nightly=true || nightly=false
           echo "nightly=$nightly" >> "$GITHUB_OUTPUT"
           echo "stable_tag=v$(python3 scripts/release.py version)" >> "$GITHUB_OUTPUT"
-          # A failing API request fails the job, rather than masquerading as a missing release.
-          draft="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '.[] | select(.tag_name == env.RELEASE_TAG) | .draft')"
-          case "$draft" in
-            false) state=published ;;
-            true) state=draft ;;
-            '') state=missing ;;
-            *) echo "Unexpected release state: $draft" >&2; exit 1 ;;
-          esac
+          # Some published tags also have an empty draft. Never rebuild a published tag.
+          state="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | jq -sr --arg tag "$RELEASE_TAG" '
+                [ .[][] | select(.tag_name == $tag) | .draft ] |
+                if any(. == false) then "published"
+                elif . == [true] then "draft"
+                elif . == [] then "missing"
+                else error("Ambiguous drafts for " + $tag) end
+              ')"
           echo "state=$state" >> "$GITHUB_OUTPUT"
           if [[ "$state" == published ]]; then
             echo "::notice::$RELEASE_TAG is already published; its assets are immutable."
@@ -101,6 +111,9 @@ jobs:
     needs: metadata
     if: needs.metadata.outputs.state != 'published'
     name: build (${{ matrix.target }})
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -114,7 +127,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: ${{ env.SOURCE_REF }}
           persist-credentials: false
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
@@ -138,14 +151,39 @@ jobs:
           fi
       - name: Add Rust target
         run: rustup target add "${{ matrix.target }}"
+      - &find-deps
+        name: Find dependencies from a successful release build
+        id: deps
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        if: hashFiles('scripts/release_deps.py') != ''
+        run: python scripts/release_deps.py find "${{ matrix.target }}" >> "$GITHUB_OUTPUT"
+      - &download-deps
+        name: Download compiled dependencies
+        if: steps.deps.outputs.run != ''
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.deps.outputs.run }}
+          name: ${{ steps.deps.outputs.name }}
+          path: ${{ runner.temp }}/deps
+      - &restore-deps
+        name: Restore Cargo target directory
+        id: restore
+        if: steps.download.outcome == 'success'
+        continue-on-error: true
+        run: python scripts/release_deps.py restore
       # On Linux this also builds the .deb and .rpm packages.
       - name: Build and package
         env:
           VERSION: ${{ needs.metadata.outputs.version }}
           # The version the app reports and updates from, which a nightly's tag sets.
           POSTDEN_VERSION: ${{ needs.metadata.outputs.version }}
-          POSTDEN_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
-          POSTDEN_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+          POSTDEN_GOOGLE_CLIENT_ID: ${{ inputs.tag && secrets.GOOGLE_OAUTH_CLIENT_ID || '' }}
+          POSTDEN_GOOGLE_CLIENT_SECRET: ${{ inputs.tag && secrets.GOOGLE_OAUTH_CLIENT_SECRET || '' }}
         run: bash scripts/package.sh "${{ matrix.target }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -157,11 +195,31 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - &pack-deps
+        name: Pack compiled dependencies
+        if: steps.deps.outputs.name != '' && steps.restore.outcome != 'success'
+        id: pack
+        continue-on-error: true
+        run: python scripts/release_deps.py pack "${{ matrix.target }}"
+      - &save-deps
+        name: Save dependencies for future release builds
+        if: steps.pack.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.deps.outputs.name }}
+          path: ${{ runner.temp }}/target.tar.zst
+          compression-level: 0
+          retention-days: 14
+
   # Build Apple Silicon and Intel slices in parallel, then lipo, sign and notarize in `macos`.
   macos-build:
     needs: metadata
     if: needs.metadata.outputs.state != 'published'
     name: build (${{ matrix.target }})
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -173,20 +231,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: ${{ env.SOURCE_REF }}
           persist-credentials: false
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           version: 2026.11.6
           cache: false
-          install_args: rust
+          install_args: rust python
       - name: Add Rust target
         run: rustup target add "${{ matrix.target }}"
+      - *find-deps
+      - *download-deps
+      - *restore-deps
       - name: Build desktop binary
         env:
           POSTDEN_VERSION: ${{ needs.metadata.outputs.version }}
-          POSTDEN_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
-          POSTDEN_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+          POSTDEN_GOOGLE_CLIENT_ID: ${{ inputs.tag && secrets.GOOGLE_OAUTH_CLIENT_ID || '' }}
+          POSTDEN_GOOGLE_CLIENT_SECRET: ${{ inputs.tag && secrets.GOOGLE_OAUTH_CLIENT_SECRET || '' }}
         run: |
           cargo build --release --locked --target "${{ matrix.target }}" --target-dir "$PWD/target" -p postden
           mkdir -p dist
@@ -197,16 +258,18 @@ jobs:
           path: dist/postden-${{ matrix.target }}
           if-no-files-found: error
           retention-days: 1
+      - *pack-deps
+      - *save-deps
 
   macos:
     needs: [metadata, macos-build]
     if: needs.metadata.outputs.state != 'published'
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: ${{ env.SOURCE_REF }}
           persist-credentials: false
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
@@ -220,7 +283,24 @@ jobs:
           merge-multiple: true
       - name: Bundle universal app
         run: bash scripts/bundle-macos.sh --from-binaries dist/postden-aarch64-apple-darwin dist/postden-x86_64-apple-darwin
+      - name: Verify the ad hoc signature and archive the test app
+        if: inputs.tag == ''
+        run: |
+          codesign --verify --deep --strict dist/Postden.app
+          ditto -c -k --keepParent dist/Postden.app dist/Postden-test-universal.zip
+      # Retry older tags with the current DMG verification logic. Keep the
+      # tagged bundle, manifest and version helper in the working directory.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.tag != ''
+        with:
+          path: workflow
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Use the workflow's signing script
+        if: inputs.tag != ''
+        run: cp workflow/scripts/sign-macos.sh scripts/sign-macos.sh
       - name: Sign, notarize, and create the DMG
+        if: inputs.tag != ''
         env:
           APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -247,22 +327,24 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: ${{ env.SOURCE_REF }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*-windows-msvc
           path: archives
           merge-multiple: true
+      # Use the workflow's extraction helper even when retrying an older tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: workflow
+          sparse-checkout: scripts
+          persist-credentials: false
       - name: Compile the installers
+        shell: pwsh
         env:
           VERSION: ${{ needs.metadata.outputs.version }}
-        run: |
-          for target in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
-            name="postden-$VERSION-$target"
-            unzip -q "archives/$name.zip" -d unpacked
-            bash scripts/installer-windows.sh "$target" "unpacked/$name/postden.exe"
-          done
+        run: ./workflow/scripts/build-installers.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-windows-installers
@@ -271,61 +353,94 @@ jobs:
           retention-days: 7
 
   publish:
+    if: inputs.tag != ''
     needs: [metadata, build, macos, windows-installer]
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
+      # Use the workflow's helper even when retrying a tag from before incremental notes.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Check nightly order and generate notes since the previous build
+        if: needs.metadata.outputs.nightly == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STABLE_TAG: ${{ needs.metadata.outputs.stable_tag }}
+        run: python3 scripts/nightly.py notes > nightly.md
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
           path: dist
           merge-multiple: true
-      - name: Publish immutable release assets
+      - name: Prepare the draft and upload release assets
         env:
-          # The custom token lets `release: published` trigger downstream workflows.
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           VERSION: ${{ needs.metadata.outputs.version }}
           RELEASE_STATE: ${{ needs.metadata.outputs.state }}
           NIGHTLY: ${{ needs.metadata.outputs.nightly }}
-          STABLE_TAG: ${{ needs.metadata.outputs.stable_tag }}
         run: |
           [[ -n "$GH_TOKEN" ]] || { echo 'Set the RELEASE_PLEASE_TOKEN repository secret.' >&2; exit 1; }
           cd dist
           shopt -s nullglob
           assets=(Postden-* postden-* postden_*)
-          # 2 macOS artifacts, one archive per Linux/Windows target, a .deb and .rpm per Linux target,
-          # and an installer per Windows target.
+          # 2 macOS artifacts (.zip, .dmg), four archives, four Linux packages and two Windows installers.
           [[ "${#assets[@]}" == 12 ]] || { echo "Expected 12 assets, got: ${assets[*]}" >&2; exit 1; }
           sha256sum "${assets[@]}" > SHA256SUMS
           cat SHA256SUMS
-          # Nightlies are pre-releases, never the latest, noting everything since the last release.
+          # Refresh the notes on a draft retry too. Another nightly may have shipped since.
           if [[ "$NIGHTLY" == true ]]; then
-            kind=(--prerelease --notes-start-tag "$STABLE_TAG")
-            latest=false
+            kind=(--prerelease --notes-file ../nightly.md)
           else
-            kind=()
-            # Let GitHub choose the highest stable version if an older release is retried.
-            latest=legacy
+            kind=(--generate-notes)
           fi
           if [[ "$RELEASE_STATE" == missing ]]; then
             gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-              --verify-tag --draft --title "Postden $VERSION" --generate-notes "${kind[@]}"
+              --verify-tag --draft --title "Postden $VERSION" "${kind[@]}"
           fi
           # Replacing assets is allowed only while the release is still a draft.
           [[ "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == true ]]
+          if [[ "$NIGHTLY" == true && "$RELEASE_STATE" == draft ]]; then
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --notes-file ../nightly.md
+          fi
           gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}" SHA256SUMS
-          release_id="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json databaseId --jq .databaseId)"
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json databaseId,body > "$RUNNER_TEMP/draft.json"
+      - name: Summarize the draft for the update dialog
+        id: summary
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          jq -r '.body // ""' "$RUNNER_TEMP/draft.json" | python3 scripts/release_notes.py > "$RUNNER_TEMP/summary.md"
+      - name: Publish immutable release assets
+        env:
+          # The custom token lets `release: published` trigger downstream workflows.
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          NIGHTLY: ${{ needs.metadata.outputs.nightly }}
+          SUMMARY: ${{ steps.summary.outcome }}
+        run: |
+          # Keep the draft's notes unless a complete summary is ready.
+          fields=(--field draft=false --field "prerelease=$NIGHTLY")
+          if [[ "$SUMMARY" == success && -s "$RUNNER_TEMP/summary.md" ]]; then
+            fields+=(--field "body=@$RUNNER_TEMP/summary.md")
+          fi
+          # Let GitHub choose the highest stable version if an older release is retried.
+          [[ "$NIGHTLY" == true ]] && latest=false || latest=legacy
+          release_id="$(jq -er .databaseId "$RUNNER_TEMP/draft.json")"
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
-            --field draft=false --field "prerelease=$NIGHTLY" --raw-field "make_latest=$latest" --silent
+            "${fields[@]}" --raw-field "make_latest=$latest" --silent
 
   # Also runs when retrying an already-published release, so a failed tap update can be redone.
-  # Homebrew installs releases only.
+  # Homebrew installs releases only, never nightlies.
   homebrew:
     needs: [metadata, publish]
     if: >-
-      !cancelled() && needs.metadata.result == 'success' && needs.metadata.outputs.nightly != 'true' &&
+      !cancelled() && inputs.tag != '' && needs.metadata.result == 'success' && needs.metadata.outputs.nightly != 'true' &&
       (needs.publish.result == 'success' || needs.metadata.outputs.state == 'published')
     permissions:
       contents: read
