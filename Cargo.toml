@@ -59,7 +59,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 self-replace = "1.5"
 
 # store
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 # importing accounts: Apple Mail archives its settings as property lists
 plist = "1.10"
 
