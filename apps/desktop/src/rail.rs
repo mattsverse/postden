@@ -106,7 +106,7 @@ pub(crate) fn toggle(s: &Mail, k: &Kit) -> Option<El> {
             })
             .label(label.clone())
             .help(format!("{label}. ⌥-click to hide it"))
-            .on_press_tx(|s: &mut Mail, tx| {
+            .on_press(|s: &mut Mail, tx: &mut Tx| {
                 if tx.mods().alt {
                     s.set_thread_rail(ThreadRail::Hidden);
                 } else {
@@ -165,7 +165,7 @@ fn graph_rail(s: &Mail, reader: &Reader, open: bool, k: &Kit) -> El {
             })
             .hover(k.c.hover)
             .help(if open { String::new() } else { help })
-            .on_press_tx(move |s: &mut Mail, tx: &mut Tx| {
+            .on_press(move |s: &mut Mail, tx: &mut Tx| {
                 s.open_in_thread(&key);
                 reveal_open(s, tx);
                 tx.instant();
@@ -221,7 +221,7 @@ fn header(thread: &Thread, open: bool, k: &Kit) -> El {
         .variant(IconButtonVariant::GhostMuted)
         .label(label)
         .help(label)
-        .on_press_tx(|s: &mut Mail, tx| {
+        .on_press(|s: &mut Mail, tx: &mut Tx| {
             s.toggle_thread_rail();
             tx.instant();
         })

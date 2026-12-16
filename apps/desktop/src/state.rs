@@ -1042,12 +1042,7 @@ impl Mail {
             "notice-timeout",
             Duration::from_secs(NOTICE_SECS),
             move || {
-                handle.update(move |s: &mut Self, _| {
-                    if s.notice_id == id {
-                        s.notice = None;
-                        s.show_queued_notice();
-                    }
-                });
+                handle.update(move |s: &mut Self, tx| s.expire_notice(id, tx));
             },
         ));
     }
@@ -1076,8 +1071,7 @@ impl Mail {
     }
 
     /// Tells of one message just arrived, by who sent it and what it's about, always in the same
-    /// place: the toolbar, as a button that opens it, for [`ARRIVAL_SECS`]. The bar under the
-    /// list is left to what the user did, and its Undo.
+    /// place: the toolbar, as a button that opens it, for [`ARRIVAL_SECS`]. The floating notice stays available for Undo.
     fn announce_arrival(&mut self, title: String, subject: String, key: MessageKey) {
         self.arrival_id += 1;
         self.arrival = Some((title, subject, key));
@@ -1087,13 +1081,23 @@ impl Mail {
             "arrival-timeout",
             Duration::from_secs(ARRIVAL_SECS),
             move || {
-                handle.update(move |s: &mut Self, _| {
-                    if s.arrival_id == id {
-                        s.arrival = None;
-                    }
-                });
+                handle.update(move |s: &mut Self, tx| s.expire_arrival(id, tx));
             },
         ));
+    }
+
+    fn expire_arrival(&mut self, id: u64, tx: &mut Tx) {
+        if self.arrival_id == id && self.arrival.is_some() {
+            tx.animated();
+            self.arrival = None;
+        }
+    }
+
+    fn animate_arrival(tx: &mut Tx) {
+        // Reserve the button's full width before it fades in. Otherwise the button
+        // starts outside the toolbar while its siblings spring out of the way.
+        tx.animated();
+        tx.motion(rune::Spring::NONE);
     }
 
     /// The message just arrived, as the toolbar tells of it: its title and subject.
@@ -1120,6 +1124,14 @@ impl Mail {
     /// Counts the notices shown, so each is drawn afresh rather than morphed from the last.
     pub(crate) const fn notice_id(&self) -> u64 {
         self.notice_id
+    }
+
+    pub(crate) fn expire_notice(&mut self, id: u64, tx: &mut Tx) {
+        if self.notice_id == id && self.notice.is_some() {
+            // Rune otherwise snaps changes delivered by AppHandle, including timers.
+            tx.animated();
+            self.dismiss_notice();
+        }
     }
 
     /// Closes the notice now, and shows what waited for it.
@@ -1149,9 +1161,8 @@ impl Mail {
                 // Where they went, the batch's banner says what came and sends it back.
                 let _ = (actions, title, detail);
                 self.show(showing);
+                // The list handles its own transition. Keep the notice exit animated.
                 self.reveal_cursor(tx);
-                // Whole at once, never fading through near-black.
-                tx.instant();
             }
         }
         if self.notice.is_none() {
@@ -1294,7 +1305,13 @@ impl Mail {
                     if changes_mail(&update) {
                         s.sort_mail();
                     }
+                    let (notice, arrival) = (s.notice_id, s.arrival_id);
                     s.apply(update, tx);
+                    if arrival != s.arrival_id {
+                        Self::animate_arrival(tx);
+                    } else if notice != s.notice_id {
+                        tx.animated();
+                    }
                     if let (Some((was, _)), Some((row, key))) = (before, s.palette_highlight())
                         && was != row
                     {
@@ -10618,6 +10635,57 @@ mod tests {
         s.statuses.insert(account.into(), Ok(Status::Push));
         s.set_autosort(account, "Receipts", true);
         assert!(s.autosorts_to(account, "Receipts"));
+    }
+
+    #[test]
+    fn arrival_leaves_room_for_the_mailbox_and_autosort() {
+        for (window, sidebar) in [(1040.0, 260.0), (720.0, 260.0), (720.0, 420.0)] {
+            let (_dir, mut s) = synced("arrival-layout", &[]);
+            autosorting_to_receipts(&mut s, Role::Other);
+            s.sidebar.set_width(sidebar);
+            s.showing = Showing::Mailbox {
+                account: "ada@example.com".into(),
+                name: "Receipts".into(),
+            };
+            let mut rt = rune::Runtime::new(
+                s,
+                crate::view::view,
+                (window, 680.0),
+                rune::Env::new(true, 1.0),
+            );
+            rt.frame(0.0);
+            rt.update(|s, tx| {
+                Mail::animate_arrival(tx);
+                s.announce_arrival(
+                    "New from Northstar Supply and Distribution Company".into(),
+                    "Order".into(),
+                    ("ada@example.com".into(), INBOX.into(), 1),
+                );
+            });
+            for frame in 0..30 {
+                if frame == 24 {
+                    rt.update(|s, tx| s.expire_arrival(s.arrival_id, tx));
+                }
+                rt.frame(1.0 / 60.0);
+                let elements = rt.elements();
+                let rect = |key| {
+                    elements
+                        .iter()
+                        .find(|e| e.key.as_deref() == Some(key) && e.path.contains("/toolbar/"))
+                        .unwrap_or_else(|| panic!("missing {key}"))
+                        .rect
+                };
+                let mut right = sidebar;
+                for key in ["title", "autosort-header", "arrival", "more-actions"] {
+                    let [x, _, width, _] = rect(key);
+                    assert!(
+                        x >= right && width > 0.0 && x + width <= window,
+                        "frame {frame} {window}/{sidebar} {key} at {x} width {width}, previous ends at {right}"
+                    );
+                    right = x + width;
+                }
+            }
+        }
     }
 
     #[test]

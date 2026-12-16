@@ -34,13 +34,21 @@ use crate::state::Mail;
 const APP_ID: &str = "com.matteogassend.postden";
 
 fn main() {
-    rune::set_app_id(APP_ID);
+    // Every demo uses a disposable profile. Never forward its launch to a real
+    // development window or to a different sandbox.
+    let demo = cfg!(debug_assertions) && std::env::var_os("POSTDEN_DEMO").is_some();
+    let app_id = if demo {
+        format!("{APP_ID}.demo{}", std::process::id())
+    } else {
+        APP_ID.to_owned()
+    };
+    rune::set_app_id(&app_id);
     // A headless run (`--snap`, `--tree`, `--help`) is a tool's, not the user's: it neither hands
     // itself to the running app nor puts an icon in the tray.
     let headless = rune::is_headless();
     // Launching Postden again brings back the running one's window, closed or not, instead of
-    // starting a second app on the same mail (Linux and Windows; macOS does this itself).
-    if !headless && !rune::single_instance(APP_ID) {
+    // starting a second app on the same mail.
+    if !headless && !rune::single_instance(&app_id) {
         return;
     }
     #[cfg(target_os = "windows")]
@@ -73,7 +81,7 @@ fn main() {
         window.update(move |s: &mut Mail, _| s.attach_window(w));
     })
     .init(move || {
-        if !headless {
+        if !headless && !demo {
             tray::spawn(handle.clone());
             notifications::listen(handle.clone());
         }

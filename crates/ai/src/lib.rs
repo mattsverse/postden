@@ -20,6 +20,7 @@
 mod features;
 mod learner;
 
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 
 use postden_core::message::{Envelope, Role};
@@ -206,9 +207,13 @@ pub fn sort(
             .as_ref()
             .is_some_and(|f| senders.contains(&(e.account, f.clone())));
         let correspondent = from.is_some_and(|f| correspondents.contains(&(e.account, f)));
-        let mut judged = features::features(e.envelope, e.text, correspondent);
-        judged.push(learner::BIAS);
-        features.push(judged);
+        // Most cached mail was already learned and isn't in the inbox. Only tokenize
+        // a message when a surviving lesson or a prediction needs it, once for both.
+        features.push(LazyCell::new(move || {
+            let mut judged = features::features(e.envelope, e.text, correspondent);
+            judged.push(learner::BIAS);
+            judged
+        }));
         // What the account sent itself, such as a draft, says nothing about the mail it gets.
         let Some(id) = e.envelope.message_id.as_deref().filter(|_| counts && !own) else {
             continue;
@@ -277,14 +282,15 @@ pub fn sort(
         .iter()
         .zip(&features)
         .map(|(e, features)| {
-            let learned = learning.accounts.get(e.account);
             if e.role != Role::Inbox {
                 return Tags::default();
             }
+            let Some(learned) = learning.accounts.get(e.account) else {
+                return Tags::default();
+            };
             Tags {
-                important: !e.envelope.flagged
-                    && learned.is_some_and(|l| matters(&l.importance, features)),
-                suggested: learned.and_then(|l| suggest(&l.folders, e.mailbox, features)),
+                important: !e.envelope.flagged && matters(&learned.importance, features),
+                suggested: suggest(&learned.folders, e.mailbox, features),
             }
         })
         .collect();
@@ -623,6 +629,36 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    #[ignore = "timing fixture: run with --release --ignored --nocapture"]
+    fn repeated_sort_timing() {
+        for inbox in [200, 2000] {
+            let mut cached = receipts(4000 - inbox);
+            cached.extend(inbox_chatter(1, inbox));
+            let body =
+                "Here are the details of your order and the expected delivery date. ".repeat(30);
+            let mut mail = examples(&cached);
+            for example in &mut mail {
+                example.text = Some(&body);
+            }
+            let listed = listed(&cached);
+            let mut learning = Learning::default();
+            let start = std::time::Instant::now();
+            let first = sort(&mut learning, &mail, &listed, NOW);
+            let cold = start.elapsed();
+            let mut times = Vec::new();
+            for _ in 0..7 {
+                let start = std::time::Instant::now();
+                let next = sort(&mut learning, &mail, &listed, NOW);
+                times.push(start.elapsed());
+                assert_eq!(next.tags, first.tags);
+                assert!(next.changes.is_empty());
+            }
+            times.sort_unstable();
+            eprintln!("{inbox} inbox: first {cold:?}, repeat {:?}", times.get(3));
+        }
     }
 
     /// An order that just came in.

@@ -10,8 +10,8 @@ use postden_mail::imap::Status;
 use postden_store::StoredMessage;
 use postden_update::Track;
 use rune::{
-    Align, Block, Color, Cx, El, GrowthSpec, Icon, Mark, PointerButton, ScrollSpec, Side, TextEdit,
-    TextStyle, Transition, Tx, col, el, icon, row, text,
+    Align, Block, Color, Cx, El, GrowthSpec, Icon, Mark, PointerButton, ScrollSpec, Side, Spring,
+    SpringPair, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, text,
 };
 use rune_kit::shell::{RowStatus, Sidebar, SidebarRow, SplitView, Toolbar};
 use rune_kit::{
@@ -135,11 +135,10 @@ pub(crate) fn view(s: &Mail, cx: &mut Cx<Mail>) -> El {
     } else {
         inbox(s, &k, &mut layer)
     };
-    let mut toolbar = Toolbar::new().title(title(s));
-    let mut trailing = row().gap(12.0).center_y();
-    // The notice takes a bar of its own under what's shown, rather than covering it.
-    let main = with_notice(s, &k, main);
     let browsing = !s.form.open && !s.compose.open && !s.settings_open;
+    let mut toolbar = Toolbar::new().title(title(s));
+    let mut trailing = row().gap(8.0).center_y();
+    let main = with_notice(s, &k, main);
     if s.settings_open && s.account_settings.open {
         toolbar = toolbar.leading(
             Button::new("Settings")
@@ -170,7 +169,13 @@ pub(crate) fn view(s: &Mail, cx: &mut Cx<Mail>) -> El {
     }
     // A message just arrived is told of here, always, to open at once.
     if browsing {
-        trailing = trailing.children(toolbar_status(s, &k));
+        let available = cx.window_size().0
+            - if s.sidebar.is_open() {
+                s.sidebar.width()
+            } else {
+                cx.titlebar_inset()
+            };
+        trailing = trailing.children(toolbar_status(s, &k, available));
     }
     if browsing && !s.accounts.is_empty() {
         trailing = trailing.child(actions(s, &k, &mut layer));
@@ -214,7 +219,7 @@ fn back_button(s: &Mail, k: &Kit) -> El {
         .variant(ButtonVariant::Ghost)
         .label_with(move |font, ink| text(shown).font(font).color(ink).truncate().min_w(0.0))
         .help(format!("Back to {whole} (Esc)"))
-        .on_press_tx(|s: &mut Mail, tx| {
+        .on_press(|s: &mut Mail, tx: &mut Tx| {
             s.close_reader();
             // With the list as it comes back, not a frame after.
             s.reveal_cursor(tx);
@@ -244,8 +249,13 @@ fn side_button(s: &mut Mail, button: PointerButton, tx: &mut Tx) -> bool {
     true
 }
 
-/// What's shown, with the notice's bar under it while there is one: always the same frame, so
-/// the bar coming and going never rebuilds (and fades) what's above it.
+/// A short, non-bouncing entrance and a quicker dismissal. Rune substitutes a fade
+/// in place when the system requests reduced motion.
+fn surface_motion(effect: Transition) -> Transition {
+    effect.springs(SpringPair::with_exit_ratio(Spring::new(0.20, 0.0), 0.8))
+}
+
+/// Keep the viewport and scroll position stable as notices come and go.
 fn with_notice(s: &Mail, k: &Kit, main: El) -> El {
     col()
         .key("main-with-notice")
@@ -265,17 +275,17 @@ fn with_notice(s: &Mail, k: &Kit, main: El) -> El {
         .children(notice(s, k))
 }
 
-/// The notice showing, if any, as a bar along the bottom of the main pane, clear of the rows
-/// above it: what happened, a second line, its buttons, and a close button.
+/// The outer layer stays mounted as more messages join an autosort batch. Replace
+/// its contents together so an old action never lingers beside a new count.
 fn notice(s: &Mail, k: &Kit) -> Option<El> {
     let notice = s.notice.as_ref()?;
     // Cut short rather than run under its buttons, said in full on hover.
-    let mut words = row().grow(1.0).min_w(0.0).gap(8.0).center_y().child(
+    let mut words = col().grow(1.0).min_w(0.0).gap(2.0).child(
         text(notice.clone())
             .help_when_truncated(notice.clone())
             .font(k.ty.ui_medium)
             .color(k.c.text_base)
-            .truncate()
+            .max_lines(2)
             .shrink()
             .min_w(0.0)
             .key("notice-title"),
@@ -283,7 +293,8 @@ fn notice(s: &Mail, k: &Kit) -> Option<El> {
     if let Some(detail) = &s.notice_detail {
         words = words.child(
             text(detail.clone())
-                .font(k.ty.ui)
+                .help_when_truncated(detail.clone())
+                .font(k.ty.small)
                 .color(k.c.text_muted)
                 .truncate()
                 .shrink()
@@ -297,12 +308,19 @@ fn notice(s: &Mail, k: &Kit) -> Option<El> {
         .label(notice.clone())
         .description(s.notice_detail.clone().unwrap_or_default())
         .w_full()
-        .h(44.0)
-        .px(20.0)
-        .gap(10.0)
+        .max_w(if s.notice_actions.is_empty() {
+            380.0
+        } else {
+            520.0
+        })
+        .pl(14.0)
+        .pr(6.0)
+        .py(8.0)
+        .gap(6.0)
         .center_y()
+        .radius(12.0)
         .fill(k.c.layer_01)
-        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
+        .border(1.0, k.c.border_weak)
         .transition(Transition::none())
         .child(words);
     for (i, action) in s.notice_actions.iter().enumerate() {
@@ -310,17 +328,15 @@ fn notice(s: &Mail, k: &Kit) -> Option<El> {
             // Z types into the search field rather than undoing.
             NoticeAction::Undo if s.search.query.focused => "Undo".to_owned(),
             NoticeAction::Undo => "Undo (Z)".to_owned(),
-            NoticeAction::MoveBack(moved) if moved.len() > 1 => "Move them back".to_owned(),
-            NoticeAction::MoveBack(_) => "Move it back".to_owned(),
-            // Beside moving them back, opening where they went is to review them.
+            NoticeAction::MoveBack(_) => "Move back".to_owned(),
             NoticeAction::Show(Showing::Mailbox { account, name }) => {
-                match s.notice_actions.iter().find_map(|a| match a {
-                    NoticeAction::MoveBack(moved) => Some(moved.len()),
-                    _ => None,
-                }) {
-                    Some(1) => "Review the moved message".to_owned(),
-                    Some(n) => format!("Review {n} moved messages"),
-                    None => format!("Open {}", s.mailbox_label(account, name)),
+                if s.notice_actions
+                    .iter()
+                    .any(|a| matches!(a, NoticeAction::MoveBack(_)))
+                {
+                    "Review".to_owned()
+                } else {
+                    format!("Open {}", s.mailbox_label(account, name))
                 }
             }
             NoticeAction::Show(_) => "Show".to_owned(),
@@ -332,22 +348,39 @@ fn notice(s: &Mail, k: &Kit) -> Option<El> {
                 } else {
                     ButtonVariant::Ghost
                 })
-                .on_press_tx(move |s: &mut Mail, tx| s.notice_pressed(i, tx))
+                .on_press(move |s: &mut Mail, tx: &mut Tx| s.notice_pressed(i, tx))
                 .build(k)
                 .key(format!("notice-action-{i}"))
                 .transition(Transition::none()),
         );
     }
+    let card = bar.child(
+        IconButton::new(k.glyph.close)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("Dismiss notification")
+            .help("Dismiss")
+            .on_press(Mail::dismiss_notice)
+            .build(k)
+            .key("notice-close"),
+    );
     Some(
-        bar.child(
-            IconButton::new(k.glyph.close)
-                .variant(IconButtonVariant::GhostMuted)
-                .label("Close")
-                .help("Close")
-                .on_press(Mail::dismiss_notice)
-                .build(k)
-                .key("notice-close"),
-        ),
+        col()
+            .key("notice-layer")
+            .pin(Some(12.0), None, Some(12.0), Some(16.0))
+            .items_center()
+            // The spring loses most of its opacity well before it settles. Give the
+            // exit time to read, with less travel than the entrance.
+            .transition(
+                Transition::asymmetric(
+                    Transition::offset(0.0, 8.0).combined(Transition::opacity()),
+                    Transition::offset(0.0, 4.0).combined(Transition::opacity()),
+                )
+                .springs(SpringPair::new(
+                    Spring::new(0.20, 0.0),
+                    Spring::new(0.34, 0.0),
+                )),
+            )
+            .child(k.elevate(card, &k.elevation.overlay)),
     )
 }
 
@@ -389,7 +422,7 @@ fn reader_actions(s: &Mail, reader: &Reader, k: &Kit) -> El {
                     .hover(k.c.hover)
                     .min_h(30.0)
                     .center_y()
-                    .on_press_tx(move |s: &mut Mail, tx| run.clone().run(s, tx))
+                    .on_press(move |s: &mut Mail, tx: &mut Tx| run.clone().run(s, tx))
                     .child(suggestion_badge(title, true, true, k).a11y_hidden()),
             );
         group = group.child(el().w(8.0));
@@ -418,7 +451,7 @@ fn reader_actions(s: &Mail, reader: &Reader, k: &Kit) -> El {
                 })
                 .label(label.clone())
                 .help(label)
-                .on_press_tx(move |s: &mut Mail, tx| {
+                .on_press(move |s: &mut Mail, tx: &mut Tx| {
                     command.clone().run(s, tx);
                     // Back to the list at once, as Escape does.
                     tx.instant();
@@ -428,13 +461,6 @@ fn reader_actions(s: &Mail, reader: &Reader, k: &Kit) -> El {
         );
     }
     group
-}
-
-/// Has what was added to `layer` since `before` (a dialog, a menu) come and go in one frame,
-/// never fading its text through what's under it.
-fn instant_since(layer: &mut Vec<El>, before: usize) {
-    let added = layer.split_off(before);
-    layer.extend(added.into_iter().map(|e| e.transition(Transition::none())));
 }
 
 /// The ⋯ menu's actions on the message under the list's cursor, with their keys; its Undo, named
@@ -456,10 +482,9 @@ fn undo_and_commands(s: &Mail, mut menu: Menu) -> Menu {
                 } else {
                     "Autosort mail here…"
                 })
-                .on_select_tx(move |s: &mut Mail, tx| {
+                .on_select(move |s: &mut Mail| {
                     s.actions_open = false;
                     s.toggle_autosort(&account, &name);
-                    tx.instant();
                 }),
             );
         }
@@ -470,21 +495,18 @@ fn undo_and_commands(s: &Mail, mut menu: Menu) -> Menu {
         && s.settings.sort_mail
         && !s.autosort_candidates().is_empty()
     {
-        menu = menu.item(
-            MenuItem::new("Set up autosort…").on_select_tx(|s: &mut Mail, tx| {
-                s.actions_open = false;
-                s.open_settings();
-                // Where the picker is, unless moving to another computer keeps the page put, or
-                // an account's changes, not yet saved, show instead.
-                if !s.account_settings.open {
-                    s.show_settings_section(SettingsSection::General);
-                }
-                if s.settings_section == SettingsSection::General && !s.account_settings.open {
-                    s.toggle_autosort_pick();
-                }
-                tx.instant();
-            }),
-        );
+        menu = menu.item(MenuItem::new("Set up autosort…").on_select(|s: &mut Mail| {
+            s.actions_open = false;
+            s.open_settings();
+            // Where the picker is, unless moving to another computer keeps the page put, or
+            // an account's changes, not yet saved, show instead.
+            if !s.account_settings.open {
+                s.show_settings_section(SettingsSection::General);
+            }
+            if s.settings_section == SettingsSection::General && !s.account_settings.open {
+                s.toggle_autosort_pick();
+            }
+        }));
     }
     if s.reader.is_none() && s.focused_message().is_some() {
         let commands = crate::commands::available(s);
@@ -635,10 +657,7 @@ fn actions(s: &Mail, k: &Kit, layer: &mut Vec<El>) -> El {
                 }),
             );
     }
-    let before = layer.len();
-    let built = menu.build(k, layer);
-    instant_since(layer, before);
-    built
+    menu.build(k, layer)
 }
 
 fn title(s: &Mail) -> String {
@@ -695,7 +714,7 @@ fn list_title(s: &Mail, mailbox_label: fn(&Mailbox) -> String) -> String {
 
 /// What the toolbar says of what's going on, while the list or a message shows: that autosort
 /// files mail to the mailbox shown, and a message just arrived, to open.
-fn toolbar_status(s: &Mail, k: &Kit) -> Vec<El> {
+fn toolbar_status(s: &Mail, k: &Kit, available: f32) -> Vec<El> {
     let mut status = Vec::new();
     // A mailbox mail can be autosorted to says whether it is where it's looked at, and turns it
     // on or off from there.
@@ -710,35 +729,51 @@ fn toolbar_status(s: &Mail, k: &Kit) -> Vec<El> {
         if offered {
             let (account, name) = (account.clone(), name.clone());
             status.push(
-                Button::new(if on {
-                    "Autosort on · Turn off"
-                } else {
-                    "Set up autosort…"
-                })
-                .variant(if on {
-                    ButtonVariant::Outline
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .on_press_tx(move |s: &mut Mail, tx| {
-                    s.toggle_autosort(&account, &name);
-                    tx.instant();
-                })
-                .build(k)
-                .key("autosort-header")
-                .transition(Transition::none()),
+                Button::new(if on { "Autosort on" } else { "Autosort…" })
+                    .help(if on {
+                        "Turn off autosort here"
+                    } else {
+                        "Set up autosort here"
+                    })
+                    .variant(if on {
+                        ButtonVariant::Outline
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .on_press(move |s: &mut Mail| {
+                        s.toggle_autosort(&account, &name);
+                    })
+                    .build(k)
+                    .key("autosort-header")
+                    .transition(Transition::none()),
             );
         }
     }
-    if let Some((title, _)) = s.arrival() {
-        status.push(
+    if let Some((title, subject)) = s.arrival() {
+        let help = format!("{title}\n{subject}");
+        let arrival = if available < 560.0 || s.reader.is_some() {
+            IconButton::new(&INBOX)
+                .label(title.to_owned())
+                .help(help)
+                .variant(IconButtonVariant::Neutral)
+                .on_press(Mail::open_arrival)
+                .build(k)
+        } else {
+            let shown = title.to_owned();
             Button::new(title.to_owned())
                 .icon(&INBOX)
+                .label_with(move |font, ink| {
+                    text(shown).font(font).color(ink).max_w(190.0).truncate()
+                })
+                .help(help)
                 .variant(ButtonVariant::Neutral)
                 .on_press(Mail::open_arrival)
                 .build(k)
+        };
+        status.push(
+            arrival
                 .key("arrival")
-                .transition(Transition::none()),
+                .transition(surface_motion(Transition::opacity()).hold_layout()),
         );
     }
     status
@@ -896,7 +931,7 @@ fn read_mailboxes_row(s: &Mail, account: &str, count: usize, k: &Kit) -> El {
         "Show read mailboxes"
     })
     .expanded(open)
-    .on_press_tx(move |s: &mut Mail, tx| {
+    .on_press(move |s: &mut Mail, tx: &mut Tx| {
         s.toggle_read_mailboxes(&toggle);
         keep_keys_for_list(tx);
     })
@@ -1100,11 +1135,9 @@ fn mailbox_menu(menu: &MailboxMenu, offered: Offered, row: El, k: &Kit, layer: &
                     "Files mail that belongs here…"
                 })
                 .checked(on)
-                // Its dialog opens whole, at once, never fading its text over the list.
-                .on_select_tx(move |s: &mut Mail, tx| {
+                .on_select(move |s: &mut Mail| {
                     s.close_mailbox_menu();
                     s.toggle_autosort(&account, &mailbox);
-                    tx.instant();
                 }),
         );
     }
@@ -1127,10 +1160,7 @@ fn mailbox_menu(menu: &MailboxMenu, offered: Offered, row: El, k: &Kit, layer: &
             }),
         );
     }
-    let before = layer.len();
-    let built = items.build(k, layer).w_full();
-    instant_since(layer, before);
-    built
+    items.build(k, layer).w_full()
 }
 
 /// An account, standing for its inbox, over its mailboxes. Right-clicking it opens its menu.
@@ -1180,7 +1210,7 @@ fn account_row(s: &Mail, account: &Account, k: &Kit, layer: &mut Vec<El>) -> El 
         "Show mailboxes"
     })
     .expanded(expanded)
-    .on_press_tx(move |s: &mut Mail, tx| {
+    .on_press(move |s: &mut Mail, tx: &mut Tx| {
         s.toggle_mailboxes(&toggle);
         keep_keys_for_list(tx);
     })
@@ -1357,23 +1387,20 @@ fn autosort_dialog(s: &Mail, k: &Kit, layer: &mut Vec<El>) {
             .child(
                 Button::new("Cancel")
                     .variant(ButtonVariant::Neutral)
-                    .on_press_tx(close_at_once)
+                    .on_press(Mail::close_asking)
                     .build(k)
                     .key("autosort-cancel"),
             )
             .child(
                 Button::new("Turn on autosort")
                     .variant(ButtonVariant::Submit)
-                    .on_press_tx(|s: &mut Mail, tx| {
-                        s.submit_autosort();
-                        tx.instant();
-                    })
+                    .on_press(Mail::submit_autosort)
                     .build(k)
                     .key("autosort-confirm")
                     .default_button(),
             ),
     );
-    instant_dialog(
+    confirmation_dialog(
         "autosort",
         format!("Autosort mail to {label}?"),
         420.0,
@@ -1383,26 +1410,23 @@ fn autosort_dialog(s: &Mail, k: &Kit, layer: &mut Vec<El>) {
     );
 }
 
-/// Closes what asks to be confirmed in one frame, with nothing fading.
-fn close_at_once(s: &mut Mail, tx: &mut Tx) {
-    s.close_asking();
-    tx.instant();
-}
-
-/// A modal dialog like the kit's, closing with [`Mail::close_asking`], that's whole the frame
-/// it opens and gone the frame it closes: its text never fades over what's under it.
-fn instant_dialog(key: &str, title: String, width: f32, body: El, k: &Kit, layer: &mut Vec<El>) {
-    let none = Transition::none;
+fn confirmation_dialog(
+    key: &str,
+    title: String,
+    width: f32,
+    body: El,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) {
     let dismiss = IconButton::new(k.glyph.close)
         .variant(IconButtonVariant::Ghost)
         .label("Close")
-        .on_press_tx(close_at_once)
+        .on_press(Mail::close_asking)
         .build(k)
         .key("close")
         .size(20.0, 20.0)
         .mt(-2.0)
-        .mr(-2.0)
-        .transition(none());
+        .mr(-2.0);
     let panel = col()
         .key(format!("{key}-dialog"))
         .role("dialog")
@@ -1429,9 +1453,8 @@ fn instant_dialog(key: &str, title: String, width: f32, body: El, k: &Kit, layer
         .child(col().key("body").w_full().child(body));
     let panel = k
         .elevate(panel, &k.elevation.overlay)
-        .modal_tx(true, close_at_once)
-        .modal_click_outside(true)
-        .transition(none());
+        .modal(true, Mail::close_asking)
+        .modal_click_outside(true);
     layer.push(
         el().key(format!("{key}-scrim"))
             .absolute(0.0, 0.0)
@@ -1439,7 +1462,7 @@ fn instant_dialog(key: &str, title: String, width: f32, body: El, k: &Kit, layer
             .h_full()
             .fill(k.c.scrim)
             .a11y_hidden()
-            .transition(none()),
+            .transition(surface_motion(Transition::opacity())),
     );
     layer.push(
         el().key(format!("{key}-layer"))
@@ -1449,7 +1472,7 @@ fn instant_dialog(key: &str, title: String, width: f32, body: El, k: &Kit, layer
             .padding(16.0)
             .center()
             .child(panel)
-            .transition(none()),
+            .transition(surface_motion(Transition::scale(0.985))),
     );
 }
 
@@ -1790,7 +1813,7 @@ fn search_bar(s: &Mail, k: &Kit) -> El {
                 })
                 .label(unread.clone())
                 .help(unread)
-                .on_press_tx(|s: &mut Mail, tx| {
+                .on_press(|s: &mut Mail, tx: &mut Tx| {
                     s.set_unread_only(!s.settings.unread_only);
                     keep_keys_for_list(tx);
                 })
@@ -2164,17 +2187,14 @@ fn forget_sorting(s: &Mail, k: &Kit) -> El {
             .child(
                 Button::new("Reset learned sorting")
                     .variant(ButtonVariant::Danger)
-                    .on_press_tx(|s: &mut Mail, tx| {
-                        s.forget_sorting();
-                        tx.instant();
-                    })
+                    .on_press(Mail::forget_sorting)
                     .build(k)
                     .key("forget-sorting-confirm"),
             )
             .child(
                 Button::new("Cancel")
                     .variant(ButtonVariant::Ghost)
-                    .on_press_tx(close_at_once)
+                    .on_press(Mail::close_asking)
                     .build(k)
                     .key("forget-sorting-cancel"),
             );
@@ -2183,11 +2203,7 @@ fn forget_sorting(s: &Mail, k: &Kit) -> El {
     row().min_h(52.0).center_y().child(
         Button::new("Reset learned sorting…")
             .variant(ButtonVariant::Ghost)
-            .on_press_tx(|s: &mut Mail, tx| {
-                s.ask_forget_sorting();
-                // The question takes the button's place at once, never over it.
-                tx.instant();
-            })
+            .on_press(Mail::ask_forget_sorting)
             .build(k)
             .key("forget-sorting"),
     )
@@ -2219,16 +2235,12 @@ fn autosort_picker(s: &Mail, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
         } else {
             label
         };
-        pick = pick.item(MenuItem::new(label).on_select_tx(move |s: &mut Mail, tx| {
+        pick = pick.item(MenuItem::new(label).on_select(move |s: &mut Mail| {
             s.close_asking();
             s.toggle_autosort(&account, &name);
-            tx.instant();
         }));
     }
-    let before = layer.len();
-    let built = pick.build(k, layer);
-    instant_since(layer, before);
-    Some(row().child(built))
+    Some(row().child(pick.build(k, layer)))
 }
 
 /// What a list of only unread mail says once there's none: an inbox got to zero.
@@ -2261,7 +2273,7 @@ fn nothing_unread(s: &Mail, k: &Kit) -> El {
         .child(
             Button::new("Show all mail")
                 .variant(ButtonVariant::Ghost)
-                .on_press_tx(|s: &mut Mail, tx| {
+                .on_press(|s: &mut Mail, tx: &mut Tx| {
                     s.set_unread_only(false);
                     keep_keys_for_list(tx);
                 })
@@ -2315,7 +2327,7 @@ fn message_list(s: &Mail, k: &Kit, layer: &mut Vec<El>) -> El {
                 Color::TRANSPARENT
             })
             // Opens whole at once, never fading through near-black.
-            .on_press_tx(move |s: &mut Mail, tx| {
+            .on_press(move |s: &mut Mail, tx: &mut Tx| {
                 s.open_message(&account, &mailbox, uid);
                 tx.instant();
             })
@@ -2612,9 +2624,9 @@ fn row_actions(s: &Mail, message: &crate::search::MessageKey, keyed: bool, k: &K
                     .variant(IconButtonVariant::GhostMuted)
                     .label(label)
                     .help(label)
-                    .on_press_tx({
+                    .on_press({
                         let message = message.clone();
-                        move |s: &mut Mail, tx| {
+                        move |s: &mut Mail, tx: &mut Tx| {
                             // On this row's message, whichever the cursor is on.
                             s.cursor = Some(message.clone());
                             command.clone().run(s, tx);
@@ -3074,10 +3086,7 @@ fn message_menu(
         }
     }));
     items = message_menu_moves(s, m, menu, items);
-    let before = layer.len();
-    let built = items.build(k, layer).w_full();
-    instant_since(layer, before);
-    built
+    items.build(k, layer).w_full()
 }
 
 /// The end of a message's menu: snoozing it, and moving it to another of its account's mailboxes.
@@ -3322,7 +3331,7 @@ fn attachments(s: &Mail, r: &Reader, names: &[String], k: &Kit) -> El {
                 .radius(5.0)
                 .fill(k.c.layer_02)
                 .hover(k.c.hover)
-                .on_press_tx(move |s: &mut Mail, tx| s.open_attachment(index, tx))
+                .on_press(move |s: &mut Mail, tx: &mut Tx| s.open_attachment(index, tx))
                 .child(
                     text(name.clone())
                         .help_when_truncated(name.clone())
@@ -4101,7 +4110,7 @@ fn google_form(f: &AccountForm, k: &Kit) -> El {
             .child(
                 Button::new("Sign in with Google")
                     .variant(ButtonVariant::Contrast)
-                    .on_press_tx(Mail::submit_form)
+                    .on_press(Mail::submit_form)
                     .build(k),
             )
             .child(back(k, false))
@@ -4238,7 +4247,7 @@ fn form_actions(f: &AccountForm, k: &Kit) -> El {
             Button::new(label)
                 .variant(variant)
                 .disabled(f.checking)
-                .on_press_tx(Mail::submit_form)
+                .on_press(Mail::submit_form)
                 .build(k),
         )
         .child(back(k, f.checking))
@@ -5070,7 +5079,7 @@ fn signature_images(p: &AccountSettings, k: &Kit) -> El {
                 .child(
                     Button::new("Add image…")
                         .variant(ButtonVariant::Neutral)
-                        .on_press_tx(|_: &mut Mail, tx| Mail::pick_signature_image(tx))
+                        .on_press(|_: &mut Mail, tx: &mut Tx| Mail::pick_signature_image(tx))
                         .build(k)
                         .key("add-signature-image"),
                 ),
@@ -5246,7 +5255,7 @@ fn transfer_step(t: &Transfer, k: &Kit) -> El {
                 )
                 .child(
                     Button::new("Import…")
-                        .on_press_tx(|_: &mut Mail, tx| Mail::pick_profile(tx))
+                        .on_press(|_: &mut Mail, tx: &mut Tx| Mail::pick_profile(tx))
                         .build(k)
                         .key("import-profile"),
                 )
@@ -5330,7 +5339,7 @@ fn export_form(t: &Transfer, k: &Kit) -> El {
     let go = Button::new(label)
         .variant(variant)
         .disabled(t.busy)
-        .on_press_tx(submit)
+        .on_press(submit)
         .build(k)
         .key(key);
     col()
@@ -5408,7 +5417,7 @@ fn offering(t: &Transfer, k: &Kit) -> El {
         .unwrap_or_default();
     let copy = Button::new("Copy")
         .variant(ButtonVariant::Ghost)
-        .on_press_tx(|s: &mut Mail, tx| {
+        .on_press(|s: &mut Mail, tx: &mut Tx| {
             if let Some(code) = s.transfer.online.as_ref().and_then(|o| o.code.clone()) {
                 tx.copy(code);
             }
@@ -5646,7 +5655,7 @@ fn updates(s: &Mail, k: &Kit, layer: &mut Vec<El>) -> El {
         buttons = buttons.child(
             Button::new("Restart to update")
                 .variant(ButtonVariant::Contrast)
-                .on_press_tx(Mail::restart_to_update)
+                .on_press(Mail::restart_to_update)
                 .build(k)
                 .key("restart-to-update"),
         );
@@ -5824,6 +5833,7 @@ fn palette(s: &Mail, k: &Kit, layer: &mut Vec<El>) {
     }
     layer.push(
         el().key("palette-scrim")
+            .transition(surface_motion(Transition::opacity()))
             .absolute(0.0, 0.0)
             .w_full()
             .h_full()
@@ -5834,6 +5844,9 @@ fn palette(s: &Mail, k: &Kit, layer: &mut Vec<El>) {
     layer.push(
         col()
             .key("palette-layer")
+            .transition(surface_motion(
+                Transition::offset(0.0, -5.0).combined(Transition::opacity()),
+            ))
             .absolute(0.0, 0.0)
             .w_full()
             .h_full()
@@ -5913,7 +5926,7 @@ fn palette_row(entry: &Entry, on: bool, k: &Kit) -> El {
                 s.palette.active = Some(hovered.clone());
             }
         })
-        .on_press_tx(move |s: &mut Mail, tx| s.run_palette(Some(pressed.clone()), tx))
+        .on_press(move |s: &mut Mail, tx: &mut Tx| s.run_palette(Some(pressed.clone()), tx))
         .child(
             text(&entry.title)
                 .font(k.ty.ui)
@@ -5971,7 +5984,7 @@ fn update_actions(s: &Mail, k: &Kit) -> El {
         .key("later"),
     );
     let primary = if u.phase == Phase::Ready {
-        Button::new("Restart now").on_press_tx(Mail::restart_to_update)
+        Button::new("Restart now").on_press(Mail::restart_to_update)
     } else if u.install.can_install() {
         Button::new(match u.phase {
             Phase::Downloading(_) => "Updating…",
@@ -5981,7 +5994,7 @@ fn update_actions(s: &Mail, k: &Kit) -> El {
         .disabled(!u.can_install())
         .on_press(Mail::install_update)
     } else {
-        Button::new("Open release page").on_press_tx(Mail::open_release_page)
+        Button::new("Open release page").on_press(Mail::open_release_page)
     };
     actions = actions.child(
         primary
@@ -6266,7 +6279,7 @@ fn format_bar(e: &RichEditor, r: Rich, k: &Kit) -> El {
     // Works in both modes: a pill in the editor, an `<img>` in the source.
     let image = r.add_image.map(|add| {
         tool(&PICTURE, "Image", false, !r.disabled)
-            .on_press_tx(add)
+            .on_press(add)
             .build(k)
             .key(r.key("format-image"))
     });
@@ -6654,6 +6667,80 @@ mod tests {
     use postden_core::account::{Auth, Server};
 
     use super::*;
+
+    #[test]
+    fn notice_fades_without_resizing_the_mail_pane() {
+        let mut rt = rune::Runtime::new(
+            Mail::not_started(),
+            |s, _| with_notice(s, &Kit::neutral(false), el().w_full().h_full()),
+            (440.0, 480.0),
+            rune::Env::new(false, 1.0),
+        );
+        let find = |rt: &rune::Runtime<Mail>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap()
+        };
+        rt.frame(0.0);
+        let before = find(&rt, "main-content").rect;
+        rt.update(|s, _| {
+            s.notice = Some("Autosorted 3 messages to Receipts".into());
+            s.notice_detail = Some("Order confirmation".into());
+            s.notice_actions = vec![
+                NoticeAction::MoveBack(vec![]),
+                NoticeAction::Show(Showing::Mailbox {
+                    account: "me".into(),
+                    name: "Receipts".into(),
+                }),
+            ];
+        });
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        let opacity = find(&rt, "notice-layer").opacity;
+        assert!(opacity > 0.0 && opacity < 1.0, "{opacity}");
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(find(&rt, "main-content").rect, before);
+        let [x, y, w, h] = find(&rt, "notice-0").rect;
+        assert!(
+            x >= 12.0 && x + w <= 428.0 && y + h <= 465.0 && h > 32.0,
+            "{x} {y} {w} {h}"
+        );
+        let [title, _, width, _] = find(&rt, "notice-title").rect;
+        let [action, _, _, _] = find(&rt, "notice-action-0").rect;
+        assert!(width > 100.0 && title + width <= action);
+        let [close, _, width, _] = find(&rt, "notice-close").rect;
+        assert!(close + width <= x + w);
+        rt.update(|s, tx| {
+            s.expire_notice(s.notice_id(), tx);
+            // Runtime::update animates by default, but an AppHandle timer needs an explicit request.
+            assert!(tx.requested().animated());
+        });
+        let mut previous = 1.0;
+        for frame in 1..=12 {
+            rt.frame(1.0 / 60.0);
+            let card = find(&rt, "notice-0");
+            assert!(card.exiting && card.opacity < previous);
+            assert!((find(&rt, "notice-title").opacity - card.opacity).abs() < 0.01);
+            if frame == 6 {
+                // Halfway through the visible fade, not already gone after 100 ms.
+                assert!((0.3..0.7).contains(&card.opacity), "{}", card.opacity);
+            }
+            previous = card.opacity;
+        }
+        assert!(previous > 0.0 && previous < 0.2);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("notice-layer"))
+        );
+    }
 
     #[test]
     fn big_unread_counts_are_shortened() {
