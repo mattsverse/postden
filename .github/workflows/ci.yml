@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ["web/**"]
+  # Branch protection requires all three checks even on web-only PRs.
   pull_request:
   # The merge queue runs the checks on main with the queued PRs on top, so a PR that passed
   # against an older main can't merge broken.
@@ -19,6 +21,7 @@ concurrency:
 env:
   # Toolchains come from mise.toml; fail if mise.lock doesn't pin them.
   MISE_LOCKED: "1"
+  MISE_AUTO_INSTALL: "false"
   CARGO_TERM_COLOR: always
   # Ephemeral CI runners don't benefit from incremental dep-graphs or debuginfo/PDB generation.
   CARGO_INCREMENTAL: "0"
@@ -29,7 +32,7 @@ defaults:
     shell: bash
 
 jobs:
-  # One job per OS. Clippy runs as the compiler for workspace crates inside `cargo test`
+  # One job per OS. Clippy runs as the compiler for workspace crates inside `cargo build`
   # (RUSTC_WORKSPACE_WRAPPER), so dependencies are compiled once rather than once for clippy's
   # check build and again for the test build: lint costs almost nothing on top of the tests, and
   # each OS keeps a single cache. The job names are the required status checks.
@@ -82,9 +85,10 @@ jobs:
           [[ "$RUNNER_OS" == Windows ]] && driver+=.exe
           echo "RUSTC_WORKSPACE_WRAPPER=$driver" >> "$GITHUB_ENV"
           echo "CLIPPY_ARGS=-D__CLIPPY_HACKERY__warnings__CLIPPY_HACKERY__" >> "$GITHUB_ENV"
-      # `--all-targets` builds (and lints) the same targets as `cargo clippy --all-targets`, but
-      # skips doctests, which the second command runs.
-      - name: Lint and test
+      # Build the desktop binary too, including code excluded from the test harness.
+      - name: Build and lint
+        run: cargo build --workspace --all-targets --locked
+      - name: Test
         run: |
           cargo test --workspace --all-targets --locked
           cargo test --workspace --doc --locked
@@ -93,7 +97,7 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts -p 'test_*.py'
           python3 scripts/release.py check-config
-          bash -n scripts/*.sh
+          for script in scripts/*.sh; do bash -n "$script"; done
       # An unoptimized bundle: it reuses the test build, while still checking the script, the
       # Info.plist and the signing. The release-profile build runs in the nightly and release
       # workflows.
@@ -102,16 +106,23 @@ jobs:
         run: |
           plutil -lint assets/macos/Info.plist
           bash scripts/bundle-macos.sh --dev
+          codesign --verify --deep --strict dist/Postden.app
       # Compiles the installer script around a placeholder binary, so a mistake in it shows up
       # here rather than in the release.
       - name: Build Windows installer
         if: runner.os == 'Windows'
+        shell: pwsh
         env:
           VERSION: 0.0.0-ci
         run: |
-          printf placeholder > "$RUNNER_TEMP/postden.exe"
-          bash scripts/installer-windows.sh x86_64-pc-windows-msvc "$RUNNER_TEMP/postden.exe"
-          bash scripts/installer-windows.sh aarch64-pc-windows-msvc "$RUNNER_TEMP/postden.exe"
+          New-Item -ItemType Directory archives | Out-Null
+          foreach ($target in 'x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc') {
+            $name = "postden-$env:VERSION-$target"
+            New-Item -ItemType Directory $name | Out-Null
+            Set-Content "$name/postden.exe" placeholder
+            Compress-Archive -Path $name -DestinationPath "archives/$name.zip"
+          }
+          ./scripts/build-installers.ps1
       # Installs the x64 setup silently into a folder that already holds the user's own files,
       # checks what it put there and registered, then uninstalls it and checks that only the
       # user's files are left. In pwsh: Git Bash would rewrite `/VERYSILENT` as a path.

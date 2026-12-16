@@ -45,7 +45,7 @@ On Windows 10 and 11, run `postden-<version>-x86_64-pc-windows-msvc-setup.exe` (
 
 ## Updates
 
-Postden checks GitHub for a new release when it starts and once a day; turn that off, or check by hand, under **Settings → Updates**. A new release is announced with the changelog of every version since yours (the release notes release-please writes). **Skip this version** stops automatic checks from announcing it again.
+Postden checks GitHub for a new release when it starts and once a day; turn that off, or check by hand, under **Settings → Updates**. The update dialog combines the changes since your version. On the nightly track it includes skipped builds and omits entries already covered by a newer release. **Skip this version** stops automatic checks from announcing it again.
 
 How it updates depends on how it was installed:
 
@@ -86,6 +86,12 @@ The compose window scores a message's markup against [caniemail.com](https://www
 
 It then uploads them along with `SHA256SUMS`, publishes the release, and points `Formula/postden.rb` and `Casks/postden.rb` in [mattsverse/homebrew-tap](https://github.com/mattsverse/homebrew-tap) at it (`.github/workflows/homebrew.yml`, which `scripts/release.py formula` and `scripts/release.py cask` write from the published `SHA256SUMS`). To redo only the tap update, run the Publish Homebrew formula and cask workflow with the tag.
 
+To test packaging, run **Release** manually with the tag blank. It builds the selected revision and uploads test artifacts with an ad hoc signed macOS app. It skips Google credentials, notarization, publication and Homebrew.
+
+**Nightly** checks `main` twice an hour. It builds when something outside `web/` has changed since the preceding nightly or stable release and at least six hours have passed since the last published nightly. Failed builds can retry on the next check. Set the repository variable `PAUSE_NIGHTLY=true` to pause scheduled builds. A manual run on `main` bypasses the pause and six-hour wait.
+
+Nightlies use the next patch version and the commit time in UTC, for example `v0.11.2-nightly.202612131750`. The first nightly waits for its stable release to be published. Later builds list changes since the preceding nightly and link to all changes since stable, so the full comparison survives when older nightlies are pruned. Postden keeps the newest 24 nightlies. Stable releases still use the full release-please changelog.
+
 The bundle identifier, `com.matteogassend.postden`, is set in `assets/macos/Info.plist`, `APP_ID` in `apps/desktop/src/main.rs` (the Linux window's app id and the Windows AppUserModelID), `AppId` in `assets/windows/postden.iss` (its shortcuts'), and the name of `assets/linux/com.matteogassend.postden.desktop`; change them together. The installer's own `AppId` GUID must never change: Windows finds earlier installs by it. To retry a failed release, run the Release workflow manually with the existing tag; assets can be replaced only while the release is still a draft. For a tag from before the Windows installer (0.11.1 and earlier), run the tag's own workflow, as `main`'s builds installers and expects their assets: `gh workflow run release.yml --ref v0.11.1 -f tag=v0.11.1`, with your tag in both places.
 
 Repository secrets:
@@ -93,6 +99,7 @@ Repository secrets:
 | Secret | Purpose |
 | --- | --- |
 | `RELEASE_PLEASE_TOKEN` | A fine-grained PAT (contents, pull requests, issues: read/write) so release PRs and releases trigger workflows |
+| `OPENAI_API_KEY` | Optional. Sends change titles to OpenAI for update highlights. GitHub keeps the full changelog, and the original notes are used if summarization fails. |
 | `APPLE_CERTIFICATE_P12` | Base64 of a P12 holding exactly one Developer ID Application identity |
 | `APPLE_CERTIFICATE_PASSWORD` | The P12's password |
 | `APPLE_ID` / `APPLE_TEAM_ID` / `APPLE_APP_SPECIFIC_PASSWORD` | Notarization credentials |

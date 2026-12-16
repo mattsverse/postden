@@ -27,8 +27,8 @@ pub use version::{InvalidVersion, Version};
 /// Where releases are published.
 pub const REPOSITORY: &str = "mattsverse/postden";
 
-/// How many releases [`check`] reads: enough to gather every changelog since an old version.
-const LISTED: usize = 30;
+/// Leave room for 30 stable releases alongside the retained nightlies.
+const LISTED: usize = 30 + 24;
 
 /// Why checking for or installing an update failed, phrased for the user.
 #[derive(Debug, thiserror::Error)]
