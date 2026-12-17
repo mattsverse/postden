@@ -4373,6 +4373,7 @@ fn settings(s: &Mail, k: &Kit, layer: &mut Vec<El>) -> El {
             .child(settings_accounts(s, k))
             .child(transfer(&s.transfer, k)),
         SettingsSection::Advanced => advanced_settings(s, k, page),
+        SettingsSection::Mcp => mcp_settings(s, k, page),
     };
     col()
         .key("settings-scroll")
@@ -4528,6 +4529,85 @@ fn advanced_settings(s: &Mail, k: &Kit, page: El) -> El {
         row().child(interval),
     ))
     .child(prefetch_setting(s, k))
+}
+
+fn mcp_settings(s: &Mail, k: &Kit, mut page: El) -> El {
+    use postden_store::mcp::{self, Permission as P};
+    let Some((permissions, boxes)) = s
+        .services
+        .as_ref()
+        .ok()
+        .and_then(|v| mcp::settings(&v.store).ok())
+    else {
+        return page.child(text("Couldn’t load MCP permissions.").color(k.c.text_muted));
+    };
+    let enabled = permissions.contains(&P::Enabled);
+    page = page.child(setting_section(k, "Model Context Protocol", Some(
+        "Use postden mcp over standard input and output. All local MCP clients share these permissions and may send mail to an AI provider. Only cached mail is available. Turning access off blocks the next request."),
+        labeled_switch("Enable MCP access", Switch::new(enabled).on_toggle(move |s: &mut Mail| {
+            s.change_mcp(|store| mcp::set_permission(store, P::Enabled, !enabled));
+        }), "mcp-enabled", k)));
+    for (title, about, options) in [
+        (
+            "Actions",
+            "Choose list or search to find messages. Get uses IDs returned by those tools.",
+            &[
+                (P::List, "List messages"),
+                (P::Search, "Search messages"),
+                (P::Get, "Get a message by ID"),
+            ][..],
+        ),
+        (
+            "Shared fields",
+            "Select at least one field. Search only checks the fields you share.",
+            &[
+                (P::Subject, "Subject"),
+                (P::Date, "Date"),
+                (P::Sender, "Sender"),
+                (P::Recipients, "To recipients"),
+                (P::Body, "Message body (plain text)"),
+                (P::Attachments, "Attachment names"),
+            ][..],
+        ),
+    ] {
+        let mut group = col().w_full().gap(8.0);
+        for &(permission, label) in options {
+            let on = permissions.contains(&permission);
+            group = group.child(
+                Checkbox::new(on)
+                    .label(label)
+                    .on_toggle(move |s: &mut Mail| {
+                        s.change_mcp(|store| mcp::set_permission(store, permission, !on));
+                    })
+                    .build(k)
+                    .key(format!("mcp-{}", permission.key())),
+            );
+        }
+        page = page.child(setting_section(k, title, Some(about), group));
+    }
+    let mut group = col().w_full().gap(12.0);
+    for account in &s.accounts {
+        let mut list = col().w_full().gap(8.0).child(
+            text(account.id.clone())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        );
+        for mailbox in boxes.iter().filter(|b| b.account == account.id) {
+            let mailbox = mailbox.clone();
+            let key = format!("mcp-box-{}-{}", account.id, mailbox.name);
+            list = list.child(
+                Checkbox::new(mailbox.allowed)
+                    .label(mailbox.name.clone())
+                    .on_toggle(move |s: &mut Mail| {
+                        s.change_mcp(|store| mcp::set_mailbox(store, &mailbox, !mailbox.allowed));
+                    })
+                    .build(k)
+                    .key(key),
+            );
+        }
+        group = group.child(list);
+    }
+    page.child(setting_section(k,"Mailboxes",Some("Only selected mailboxes are shared. Open a missing mailbox to cache it first. New mailboxes start private."),group))
 }
 
 /// Every account set up, with buttons to edit or remove it.

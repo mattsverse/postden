@@ -33,7 +33,18 @@ use crate::state::Mail;
 /// window to `com.matteogassend.postden.desktop`. Keep in sync with `assets/`.
 const APP_ID: &str = "com.matteogassend.postden";
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // A client owns the pipes. Never start Rune, the keyring or mail sync.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "mcp") {
+        let dir = postden_app::data_dir(None)?;
+        postden_mcp::serve(&postden_app::database_path(&dir))?;
+        return Ok(());
+    }
+    desktop();
+    Ok(())
+}
+
+fn desktop() {
     // Every demo uses a disposable profile. Never forward its launch to a real
     // development window or to a different sandbox.
     let demo = cfg!(debug_assertions) && std::env::var_os("POSTDEN_DEMO").is_some();

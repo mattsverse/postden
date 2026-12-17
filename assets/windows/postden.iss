@@ -35,6 +35,7 @@ AppCopyright=Copyright (c) 2026 Matteo Gassend
 VersionInfoVersion={#NumericVersion}
 ; Per user: {autopf} is %LOCALAPPDATA%\Programs and the uninstall entry lives in HKCU.
 PrivilegesRequired=lowest
+ChangesEnvironment=yes
 DefaultDirName={autopf}\Postden
 DisableProgramGroupPage=yes
 UninstallDisplayName=Postden
@@ -54,6 +55,7 @@ OutputDir={#OutputDir}
 OutputBaseFilename={#OutputBaseFilename}
 
 [Tasks]
+Name: addtopath; Description: "Add Postden to my PATH"; GroupDescription: "Command line:"
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
@@ -86,6 +88,87 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppId}"; Flags: uninsdeletekey dontcreatekey
 
 [Code]
+const
+  PathKey = 'Software\Postden\Installer';
+
+// Inno reads both REG_SZ and REG_EXPAND_SZ as strings. Keep the original type
+// so unrelated entries containing percent signs keep their meaning.
+function RegGetValue(Key: THandle; SubKey, Name: String; Flags: Cardinal;
+  var Kind: Cardinal; Data, Size: THandle): Integer;
+  external 'RegGetValueW@advapi32.dll stdcall';
+
+procedure ConfigurePath(Enable: Boolean);
+var
+  Dir, Owned, OldPath, NewPath, Entry, Separator: String;
+  Entries: TArrayOfString;
+  Kind: Cardinal;
+  I: Integer;
+  Found, Removed, Written: Boolean;
+begin
+  Dir := ExpandConstant('{app}');
+  if Enable and (Pos(';', Dir) <> 0) then begin
+    Log('Skipping PATH because the installation folder contains a semicolon.');
+    Exit;
+  end;
+
+  Owned := '';
+  RegQueryStringValue(HKCU, PathKey, 'AddedDirectory', Owned);
+  if not Enable and (Owned = '') then Exit;
+
+  OldPath := '';
+  Kind := 2; // REG_EXPAND_SZ for a new PATH
+  if RegValueExists(HKCU, 'Environment', 'Path') then begin
+    // RRF_NOEXPAND | RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ
+    if (RegGetValue(HKCU, 'Environment', 'Path', $10000006, Kind, 0, 0) <> 0)
+      or not RegQueryStringValue(HKCU, 'Environment', 'Path', OldPath) then
+      RaiseException('Cannot read the user PATH.');
+  end;
+
+  // Preserve other entries verbatim, including edits made since installation.
+  Entries := StringSplit(OldPath, [';'], stAll);
+  Separator := '';
+  NewPath := '';
+  Found := False;
+  Removed := False;
+  for I := 0 to GetArrayLength(Entries) - 1 do begin
+    Entry := Entries[I];
+    if not Removed and (Owned <> '') and (Entry = Owned) and
+      (not Enable or (Dir <> Owned)) then begin
+      Removed := True;
+    end else begin
+      if CompareText(RemoveBackslashUnlessRoot(RemoveQuotes(Trim(Entry))), Dir) = 0 then
+        Found := True;
+      NewPath := NewPath + Separator + Entry;
+      Separator := ';';
+    end;
+  end;
+
+  if Enable and not Found then begin
+    if NewPath <> '' then NewPath := NewPath + ';';
+    NewPath := NewPath + Dir;
+  end;
+  if NewPath <> OldPath then begin
+    if Kind = 1 then
+      Written := RegWriteStringValue(HKCU, 'Environment', 'Path', NewPath)
+    else
+      Written := RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath);
+    if not Written then RaiseException('Cannot update the user PATH.');
+  end;
+
+  if Enable and not Found then begin
+    if not RegWriteStringValue(HKCU, PathKey, 'AddedDirectory', Dir) then
+      RaiseException('Cannot record the Postden PATH entry.');
+  end else if (Owned <> '') and (not Enable or (Owned <> Dir)) then begin
+    RegDeleteValue(HKCU, PathKey, 'AddedDirectory');
+    RegDeleteKeyIfEmpty(HKCU, PathKey);
+  end;
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+begin
+  if Step = usUninstall then ConfigurePath(False);
+end;
+
 var
   Installed: Boolean;
 
@@ -96,8 +179,10 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssPostInstall then
+  if CurStep = ssPostInstall then begin
     Installed := True;
+    ConfigurePath(WizardIsTaskSelected('addtopath'));
+  end;
 end;
 
 // Postden quit for this update. If it failed or was cancelled, start whichever postden.exe is

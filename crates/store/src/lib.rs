@@ -12,6 +12,7 @@ pub use postden_core::message::MailboxState;
 use postden_core::message::{Address, Body, Envelope, InlineImage, Mailbox, Role};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
+pub mod mcp;
 mod sorting;
 
 pub use sorting::{
@@ -115,6 +116,21 @@ CREATE TABLE IF NOT EXISTS mailboxes (
     counted      INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (account, name)
 ) STRICT;
+
+-- Local MCP grants never travel with an exported profile. A new mailbox or
+-- a new UID namespace needs explicit consent, even under the same name.
+CREATE TABLE IF NOT EXISTS mcp_permissions (name TEXT PRIMARY KEY) STRICT;
+CREATE TABLE IF NOT EXISTS mcp_mailboxes (
+    account TEXT NOT NULL,
+    mailbox TEXT NOT NULL,
+    grant_id TEXT NOT NULL DEFAULT (hex(randomblob(16))),
+    PRIMARY KEY (account, mailbox),
+    FOREIGN KEY (account, mailbox) REFERENCES mailboxes(account, name) ON DELETE CASCADE
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS revoke_mcp_mailbox AFTER UPDATE OF uid_validity ON mailboxes
+WHEN OLD.uid_validity != NEW.uid_validity BEGIN
+    DELETE FROM mcp_mailboxes WHERE account = OLD.account AND mailbox = OLD.name;
+END;
 
 CREATE TABLE IF NOT EXISTS messages (
     account    TEXT NOT NULL,

@@ -150,8 +150,19 @@ jobs:
           }
 
           $setup = (Resolve-Path 'dist/postden-0.0.0-ci-x86_64-pc-windows-msvc-setup.exe').Path
-          $run = Start-Process $setup -ArgumentList ($quiet + "/DIR=`"$dir`"") -Wait -PassThru
-          Assert ($run.ExitCode -eq 0) "setup exits with 0, not $($run.ExitCode)"
+          function Install-Postden {
+            $run = Start-Process $setup -ArgumentList ($quiet + "/DIR=`"$dir`"" + $args) -Wait -PassThru
+            Assert ($run.ExitCode -eq 0) "setup exits with 0, not $($run.ExitCode)"
+          }
+          function Read-UserPath {
+            [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          }
+          $before = Read-UserPath
+          $expected = if ($before) { "$before;$dir" } else { $dir }
+          Install-Postden
+          Assert ((Read-UserPath) -ceq $expected) 'setup adds Postden to the user PATH'
+          Install-Postden
+          Assert ((Read-UserPath) -ceq $expected) 'reinstall keeps a single entry'
           foreach ($f in 'postden.exe', 'postden.ico', 'Postden-LICENSE.txt', 'Postden-installer.txt') {
             Assert (Test-Path (Join-Path $dir $f)) "$f is installed"
           }
@@ -161,15 +172,36 @@ jobs:
           Assert ($entry.DisplayVersion -eq '0.0.0-ci') "DisplayVersion is 0.0.0-ci, not $($entry.DisplayVersion)"
           Assert ($entry.InstallLocation.TrimEnd('\') -eq $dir) "InstallLocation is $dir, not $($entry.InstallLocation)"
 
-          # The uninstaller runs a copy of itself from the temporary directory and may return
-          # before it's done: wait for its registration and its files to go.
-          $uninstaller = $entry.UninstallString.Trim('"')
-          $run = Start-Process $uninstaller -ArgumentList $quiet -Wait -PassThru
-          Assert ($run.ExitCode -eq 0) "the uninstaller exits with 0, not $($run.ExitCode)"
-          $deadline = (Get-Date).AddMinutes(2)
-          while ((Test-Path $key) -or (Test-Path $uninstaller)) {
-            Assert ((Get-Date) -lt $deadline) 'the uninstaller finishes within 2 minutes'
-            Start-Sleep -Seconds 1
+          function Uninstall-Postden {
+            # The uninstaller runs a copy of itself from the temporary directory and may return
+            # before it's done: wait for its registration and its files to go.
+            $uninstaller = $entry.UninstallString.Trim('"')
+            $run = Start-Process $uninstaller -ArgumentList $quiet -Wait -PassThru
+            Assert ($run.ExitCode -eq 0) "the uninstaller exits with 0, not $($run.ExitCode)"
+            $deadline = (Get-Date).AddMinutes(2)
+            while ((Test-Path $key) -or (Test-Path $uninstaller)) {
+              Assert ((Get-Date) -lt $deadline) 'the uninstaller finishes within 2 minutes'
+              Start-Sleep -Seconds 1
+            }
+          }
+          Uninstall-Postden
+          Assert ((Read-UserPath) -ceq $before) 'uninstall removes the added entry'
+          Install-Postden '/MERGETASKS=!addtopath'
+          Assert ((Read-UserPath) -ceq $before) 'setup respects opting out'
+          Install-Postden
+          Assert ((Read-UserPath) -ceq $before) 'reinstall remembers opting out'
+
+          # A directory added by the user belongs to them even after opting back in.
+          $environment = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+          try {
+            $environment.SetValue('Path', $expected, 'ExpandString')
+            Install-Postden '/MERGETASKS=addtopath'
+            Assert ((Read-UserPath) -ceq $expected) 'setup preserves an existing entry'
+            Uninstall-Postden
+            Assert ((Read-UserPath) -ceq $expected) 'uninstall leaves an existing entry alone'
+          } finally {
+            $environment.SetValue('Path', $before, 'ExpandString')
+            $environment.Dispose()
           }
           Assert (-not (Test-Path $shortcut)) 'the Start menu shortcut is removed'
           $left = @(Get-ChildItem $dir -Force | ForEach-Object Name | Sort-Object)

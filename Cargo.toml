@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 # internal
+postden-mcp = { path = "crates/mcp" }
 postden-core = { path = "crates/core" }
 postden-mail = { path = "crates/mail" }
 postden-store = { path = "crates/store" }
