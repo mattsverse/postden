@@ -113,6 +113,7 @@ class CaskTests(unittest.TestCase):
         self.assertIn(f'  sha256 "{"0" * 64}"\n', cask)
         self.assertIn("/releases/download/v#{version}/Postden-#{version}-universal.zip", cask)
         self.assertIn('app "Postden.app"', cask)
+        self.assertIn('binary "#{appdir}/Postden.app/Contents/MacOS/postden"', cask)
 
     def test_requires_the_mac_asset(self):
         with self.assertRaises(ValueError):

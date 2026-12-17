@@ -418,16 +418,18 @@ pub(crate) enum SettingsSection {
     Accounts,
     /// How often mail is checked, and how much is downloaded ahead.
     Advanced,
+    Mcp,
 }
 
 impl SettingsSection {
-    pub(crate) const ALL: [Self; 3] = [Self::General, Self::Accounts, Self::Advanced];
+    pub(crate) const ALL: [Self; 4] = [Self::General, Self::Accounts, Self::Advanced, Self::Mcp];
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Accounts => "Accounts",
             Self::Advanced => "Advanced",
+            Self::Mcp => "MCP",
         }
     }
 }
@@ -1025,6 +1027,14 @@ impl Mail {
                 mail
             }
             Err(e) => Self::failed(Some(handle), e),
+        }
+    }
+
+    pub(crate) fn change_mcp(&mut self, change: impl FnOnce(&Store) -> postden_store::Result<()>) {
+        if let Ok(services) = &self.services
+            && let Err(error) = change(&services.store)
+        {
+            self.notify(format!("Couldn’t save MCP access: {error}"));
         }
     }
 

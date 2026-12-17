@@ -32,6 +32,8 @@ With Homebrew on Linux (x86_64 and aarch64), use the formula:
 brew install mattsverse/tap/postden
 ```
 
+Both Homebrew installs put `postden` in Homebrew's `bin` directory. Run `postden` from your terminal to open the app.
+
 On Debian and Ubuntu, or Fedora and RHEL, install the `.deb` or `.rpm` from the [latest release](https://github.com/mattsverse/postden/releases/latest):
 
 ```sh
@@ -41,7 +43,32 @@ sudo dnf install ./postden-<version>-1.x86_64.rpm     # or .aarch64
 
 The packages add Postden to the app menu. It needs a Vulkan driver, and a Secret Service such as GNOME Keyring to store passwords.
 
-On Windows 10 and 11, run `postden-<version>-x86_64-pc-windows-msvc-setup.exe` (or `aarch64` for Arm) from the latest release. It installs for your account only, without administrator rights, under `%LOCALAPPDATA%\Programs\Postden`, adds Postden to the Start menu (and optionally the desktop), and can be removed from **Settings → Apps**. It's unsigned, so SmartScreen asks you to confirm the first time (**More info → Run anyway**). Silent installs take Inno Setup's usual `/VERYSILENT`. The `.zip` archives are still there for a portable copy; releases up to 0.11.1 have only those, so for them unzip the archive and run `postden.exe`.
+On Windows 10 and 11, run `postden-<version>-x86_64-pc-windows-msvc-setup.exe` (or `aarch64` for Arm) from the latest release. It installs for your account only, without administrator rights, under `%LOCALAPPDATA%\Programs\Postden`, adds Postden to the Start menu (and optionally the desktop), and can be removed from **Settings → Apps**. It's unsigned, so SmartScreen asks you to confirm the first time (**More info → Run anyway**). Leave **Add Postden to my PATH** checked to run `postden` from a new terminal. Silent installs take Inno Setup's usual `/VERYSILENT`. Pass `/MERGETASKS=!addtopath` to opt out of the PATH change. The `.zip` archives are still there for a portable copy; releases up to 0.11.1 have only those, so for them unzip the archive and run `postden.exe`.
+
+## Share selected mail over MCP
+
+MCP is off by default. In **Settings → MCP**, select the mailboxes, fields and actions you want to share, then turn on **Enable MCP access**. For a subject-only search, select **Search messages**, **Subject** and one inbox. Open a missing mailbox in Postden first so it has a local cache.
+
+Add this to your MCP client's configuration when `postden` is on its PATH.
+
+```json
+{
+  "mcpServers": {
+    "postden": {
+      "command": "postden",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The client starts Postden over standard input and output. It works with the desktop app closed. It reads the local cache without contacting a mail server, marking mail as read or opening a network port. All clients share the same permissions. A client may send results to its AI provider. These settings limit MCP access only. They cannot stop a program with direct access to your files from reading the database.
+
+- `list_messages` and `search_messages` take an optional `limit` (1–50, default 20) and `offset` (default 0). Search requires a literal `query` and checks only shared fields. Results are ordered by date when shared, otherwise by cache insertion order, newest first.
+- With `get_message` enabled, results include opaque IDs valid in that session. Pass one as `id` to read the message again. The server keeps the last 2,048 IDs.
+- Date is in Unix seconds. Body text and attachment names are available only when cached. Results and search cover the first 32,768 characters of body text, 4,096 of subject and sender each, and 8,192 of To recipients and attachment names each. Attachment contents and raw HTML are never shared.
+
+Changes apply on the next request. Disabling access keeps your selections. New mailboxes need separate approval, and these permissions stay on this computer when you export a profile.
 
 ## Updates
 

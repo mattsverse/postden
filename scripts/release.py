@@ -157,6 +157,7 @@ cask "postden" do
   depends_on macos: :ventura
 
   app "Postden.app"
+  binary "#{{appdir}}/Postden.app/Contents/MacOS/postden"
 
   zap trash: [
     "~/Library/Application Support/postden",

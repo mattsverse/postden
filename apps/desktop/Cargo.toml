@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+postden-mcp.workspace = true
 postden-core.workspace = true
 postden-mail.workspace = true
 postden-store.workspace = true
@@ -31,6 +32,8 @@ zbus.workspace = true
 futures.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
+tempfile = "3"
 rune = { workspace = true, features = ["test-support"] }
 
 [lints]
