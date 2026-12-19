@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.12.0](https://github.com/mattsverse/postden/compare/v0.11.1...v0.12.0) (2026-12-17)
+
+
+### Features
+
+* **desktop:** animate mail notices and streamline local classification ([f56b34c](https://github.com/mattsverse/postden/commit/f56b34c308a8457dc39eca9d55310febce86aa59))
+* keep the inbox steady during autosort and speed up repeat sorting ([e0bb5bb](https://github.com/mattsverse/postden/commit/e0bb5bb4905f34538064947d1b0cf8fc14d545d6))
+* let users choose which mail MCP clients can search and read ([61aef24](https://github.com/mattsverse/postden/commit/61aef245437e1f2113db2cbb03e2f0724ea4343c))
+* **mcp:** expose selected cached mail over read-only stdio ([cf87577](https://github.com/mattsverse/postden/commit/cf87577ea4f8bf810e2228ec4ed6da2e47e50a37))
+* **release:** ship a per-user Windows installer ([be45dd0](https://github.com/mattsverse/postden/commit/be45dd0a4f8952b6ed08d8e41f685dc29c9ebe45))
+* **update:** update installed Windows copies through the installer ([2c09a7b](https://github.com/mattsverse/postden/commit/2c09a7b460a39ff274fa58c6ae3e1cd2bc5be03c))
+
+
+### Bug Fixes
+
+* **ci:** repair nightly packaging and publish incremental release notes ([5c63eaa](https://github.com/mattsverse/postden/commit/5c63eaa40f482d786b31f809f71c8483e1e1baf7))
+* **desktop:** open no console window with release builds on Windows ([846d7f1](https://github.com/mattsverse/postden/commit/846d7f17c2331cf63e45b2f659104287b72fddfd))
+* **release:** give every file the Windows installer adds a Postden name ([b535652](https://github.com/mattsverse/postden/commit/b5356528e7a761a23656bf9ebc74a3cb13cae617))
+* **secrets:** run the password command without a console window on Windows ([81e3fd4](https://github.com/mattsverse/postden/commit/81e3fd4898193ff7895c4d013f4bbe21609d31d5))
+
 ## [0.11.1](https://github.com/mattsverse/postden/compare/v0.11.0...v0.11.1) (2026-12-09)
 
 
