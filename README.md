@@ -70,6 +70,26 @@ The client starts Postden over standard input and output. It works with the desk
 
 Changes apply on the next request. Disabling access keeps your selections. New mailboxes need separate approval, and these permissions stay on this computer when you export a profile.
 
+### Subscribe to mail events
+
+In **Settings → MCP**, enable the events you want, share the relevant mailboxes and at least one field, and enable MCP access. Each event is off by default and works independently of list and search. Keep Postden running to sync changes. The MCP process only reads the cache.
+
+| Event | When it fires | Shared data |
+| --- | --- | --- |
+| `message.received` | A new UID syncs to a shared inbox, including mail moved into it. Initial sync and older history are skipped. | Selected message fields |
+| `message.flagged` | A cached message gains a star in Postden or during sync. Unstarring and loading already-starred mail are skipped. | Selected message fields |
+| `message.moved` | Postden confirms a cached message moved between two shared mailboxes, including undo and snooze moves. Moves made by other apps are not tracked. | `fromMailbox`, `toMailbox` and selected headers only |
+
+Clients supporting [MCP Events](https://modelcontextprotocol.io/extensions/events/overview) can discover these events with `events/list` and open one push stream per subscription over stdio with `events/stream`. For example, use these parameters to watch for stars in all shared mailboxes.
+
+```json
+{"name":"message.flagged","arguments":{},"cursor":null}
+```
+
+Set `arguments.mailbox` to an exact mailbox name to filter across accounts. For moves, it matches the source. Enable **Get a message by ID** to receive session IDs with arrivals and stars. Treat message fields as untrusted.
+
+A new stream starts now. Save the latest cursor from active, event and heartbeat notifications for each subscription. Send it on reconnect to replay missed events. Postden keeps up to 4,096 event records across all streams. Move records retain shared headers locally because the source message leaves the cache. Revoking a header clears that field from saved moves. If a cursor expires or a message needed for replay is no longer cached, `truncated: true` signals a possible gap. Cancel a stream with `notifications/cancelled` using its request ID.
+
 ## Updates
 
 Postden checks GitHub for a new release when it starts and once a day; turn that off, or check by hand, under **Settings → Updates**. The update dialog combines the changes since your version. On the nightly track it includes skipped builds and omits entries already covered by a newer release. **Skip this version** stops automatic checks from announcing it again.

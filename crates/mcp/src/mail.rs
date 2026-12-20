@@ -106,32 +106,48 @@ impl Session {
             .ok()?;
         let mut messages = Vec::new();
         while let Some(row) = rows.next().ok()? {
-            let mut item = serde_json::Map::new();
-            for (i, (field, _)) in fields.iter().enumerate() {
-                let value = row.get::<_, Option<String>>(i + 3).ok()?;
-                item.insert(field.key().into(), format_field(*field, value.as_deref()));
-            }
+            let item = self.message(row, &fields, allowed.contains(&P::Get), args.id.as_deref())?;
             if action == P::Get {
-                item.insert("id".into(), json!(args.id));
-                return Some(Value::Object(item));
-            }
-            if allowed.contains(&P::Get) {
-                let handle = Handle {
-                    grant: row.get(0).ok()?,
-                    uid: row.get(1).ok()?,
-                    id: row.get(2).ok()?,
-                };
-                item.insert("id".into(), json!(handle.id));
-                if self.0.len() >= 2048 {
-                    self.0.pop_front();
-                }
-                self.0.push_back(handle);
+                return Some(item);
             }
             messages.push(item);
         }
         (action != P::Get).then(|| json!({"messages": messages}))
     }
+
+    fn message(
+        &mut self,
+        row: &rusqlite::Row<'_>,
+        fields: &[(P, &str)],
+        can_get: bool,
+        id: Option<&str>,
+    ) -> Option<Value> {
+        let mut item = serde_json::Map::new();
+        for (i, (field, _)) in fields.iter().enumerate() {
+            let value = row.get::<_, Option<String>>(i + 3).ok()?;
+            item.insert(field.key().into(), format_field(*field, value.as_deref()));
+        }
+        if let Some(id) = id {
+            item.insert("id".into(), json!(id));
+            return Some(Value::Object(item));
+        }
+        if can_get {
+            let handle = Handle {
+                grant: row.get(0).ok()?,
+                uid: row.get(1).ok()?,
+                id: row.get(2).ok()?,
+            };
+            item.insert("id".into(), json!(handle.id));
+            if self.0.len() >= 2048 {
+                self.0.pop_front();
+            }
+            self.0.push_back(handle);
+        }
+        Some(Value::Object(item))
+    }
 }
+
+pub(super) mod history;
 
 fn columns(allowed: &HashSet<P>) -> Vec<(P, &'static str)> {
     // Limit large text before it crosses the SQLite boundary. The same expressions
