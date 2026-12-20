@@ -4543,16 +4543,19 @@ fn mcp_settings(s: &Mail, k: &Kit, mut page: El) -> El {
     };
     let enabled = permissions.contains(&P::Enabled);
     page = page.child(setting_section(k, "Model Context Protocol", Some(
-        "Use postden mcp over standard input and output. All local MCP clients share these permissions and may send mail to an AI provider. Only cached mail is available. Turning access off blocks the next request."),
+        "Use postden mcp over standard input and output. All local MCP clients share these permissions and may send mail to an AI provider. Only cached mail is available. Turning access off stops event streams and blocks new requests."),
         labeled_switch("Enable MCP access", Switch::new(enabled).on_toggle(move |s: &mut Mail| {
             s.change_mcp(|store| mcp::set_permission(store, P::Enabled, !enabled));
         }), "mcp-enabled", k)));
     for (title, about, options) in [
         (
             "Actions",
-            "Choose list or search to find messages. Get uses IDs returned by those tools.",
+            "Choose list or search to find messages. Get uses IDs from lists, searches, new mail and star events. Moves share both mailbox names and selected header fields.",
             &[
                 (P::List, "List messages"),
+                (P::Receive, "Receive new inbox mail"),
+                (P::Flagged, "Receive events when mail is starred"),
+                (P::Moved, "Receive moves between shared mailboxes"),
                 (P::Search, "Search messages"),
                 (P::Get, "Get a message by ID"),
             ][..],

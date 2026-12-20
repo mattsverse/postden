@@ -132,6 +132,44 @@ WHEN OLD.uid_validity != NEW.uid_validity BEGIN
     DELETE FROM mcp_mailboxes WHERE account = OLD.account AND mailbox = OLD.name;
 END;
 
+-- A stable starting position even before the first event. Revoke the
+-- payload, keeping the cursor so unrelated streams can still resume.
+CREATE TABLE IF NOT EXISTS mcp_events (
+    seq INTEGER PRIMARY KEY,
+    kind TEXT,
+    token TEXT UNIQUE NOT NULL DEFAULT (hex(randomblob(16))),
+    received INTEGER NOT NULL DEFAULT (round(unixepoch('subsec') * 1000)),
+    account TEXT, mailbox TEXT, uid INTEGER, destination TEXT,
+    subject TEXT, date INTEGER, from_name TEXT, from_email TEXT, to_list TEXT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS mcp_once_received ON mcp_events(account,mailbox,uid)
+    WHERE kind='message.received';
+INSERT INTO mcp_events(seq) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM mcp_events);
+CREATE TRIGGER IF NOT EXISTS trim_mcp_events AFTER INSERT ON mcp_events BEGIN
+    DELETE FROM mcp_events WHERE seq <= NEW.seq - 4096;
+END;
+CREATE TRIGGER IF NOT EXISTS revoke_mcp_events AFTER DELETE ON mcp_mailboxes BEGIN
+    UPDATE mcp_events SET account=NULL, mailbox=NULL, uid=NULL, destination=NULL,
+        subject=NULL, date=NULL, from_name=NULL, from_email=NULL, to_list=NULL
+    WHERE account=OLD.account AND (mailbox=OLD.mailbox OR destination=OLD.mailbox);
+END;
+
+-- A move is the only event whose source no longer exists. Forget its
+-- saved headers as soon as the corresponding permission is revoked.
+CREATE TRIGGER IF NOT EXISTS redact_mcp_moves AFTER DELETE ON mcp_permissions
+WHEN OLD.name IN ('enabled','message.moved','subject','date','sender','to') BEGIN
+    UPDATE mcp_events SET
+        subject=CASE WHEN OLD.name!='subject' THEN subject END,
+        date=CASE WHEN OLD.name!='date' THEN date END,
+        from_name=CASE WHEN OLD.name!='sender' THEN from_name END,
+        from_email=CASE WHEN OLD.name!='sender' THEN from_email END,
+        to_list=CASE WHEN OLD.name!='to' THEN to_list END
+    WHERE kind='message.moved' AND OLD.name NOT IN ('enabled','message.moved');
+    UPDATE mcp_events SET account=NULL, mailbox=NULL, uid=NULL, destination=NULL,
+        subject=NULL, date=NULL, from_name=NULL, from_email=NULL, to_list=NULL
+    WHERE kind='message.moved' AND OLD.name IN ('enabled','message.moved');
+END;
+
 CREATE TABLE IF NOT EXISTS messages (
     account    TEXT NOT NULL,
     mailbox    TEXT NOT NULL,
@@ -566,7 +604,15 @@ impl Store {
         }
         // On a column a migration may have just added.
         conn.execute_batch(
-            "CREATE INDEX IF NOT EXISTS messages_by_in_reply_to ON messages(account, in_reply_to)",
+            "CREATE INDEX IF NOT EXISTS messages_by_in_reply_to ON messages(account, in_reply_to);
+             CREATE TRIGGER IF NOT EXISTS mcp_star AFTER UPDATE OF flagged ON messages
+             WHEN OLD.flagged=0 AND NEW.flagged=1
+                AND 'enabled' IN mcp_permissions AND 'message.flagged' IN mcp_permissions
+                AND EXISTS (SELECT 1 FROM mcp_mailboxes WHERE account=NEW.account AND mailbox=NEW.mailbox)
+             BEGIN
+                INSERT INTO mcp_events(kind,account,mailbox,uid)
+                VALUES ('message.flagged',NEW.account,NEW.mailbox,NEW.uid);
+             END;",
         )?;
         Ok(Self {
             conn,
@@ -932,6 +978,9 @@ impl Store {
             params![account, mailbox, uid_validity, role.as_str()],
         )?;
         let kept = kept(&self.removed, account, mailbox, messages);
+        if role == Role::Inbox && cached == Some(uid_validity) && !kept.is_empty() {
+            mcp::record_arrivals(&tx, account, mailbox, &kept)?;
+        }
         insert_messages(&tx, account, mailbox, &kept)?;
         tx.commit()?;
         Ok(())
@@ -1366,7 +1415,34 @@ impl Store {
     /// Returns an error when the write fails.
     /// Mail fetched before then and saved after doesn't bring it back.
     pub fn remove_message(&mut self, account: &str, mailbox: &str, uid: u32) -> Result<bool> {
+        self.remove_cached(account, mailbox, uid, None)
+    }
+
+    /// Remove a cached message after the server confirms its move.
+    ///
+    /// # Errors
+    /// Returns an error if the removal or event cannot be saved.
+    pub fn remove_moved_message(
+        &mut self,
+        account: &str,
+        mailbox: &str,
+        uid: u32,
+        destination: &str,
+    ) -> Result<bool> {
+        self.remove_cached(account, mailbox, uid, Some(destination))
+    }
+
+    fn remove_cached(
+        &mut self,
+        account: &str,
+        mailbox: &str,
+        uid: u32,
+        destination: Option<&str>,
+    ) -> Result<bool> {
         let tx = self.conn.transaction()?;
+        if let Some(to) = destination {
+            mcp::record_move(&tx, account, mailbox, uid, to)?;
+        }
         let removed = tx.execute(
             "DELETE FROM messages WHERE account = ?1 AND mailbox = ?2 AND uid = ?3",
             params![account, mailbox, uid],

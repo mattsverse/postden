@@ -3063,7 +3063,7 @@ fn moved(store: &mut Store, moving: Moving, result: Result<(), String>) -> Updat
         // Put away in the Trash or Junk, a copy Gmail's All Mail still lists wasn't archived.
         store
             .put_away(&account, &mailbox, uid, &to)
-            .and_then(|()| store.remove_message(&account, &mailbox, uid))
+            .and_then(|()| store.remove_moved_message(&account, &mailbox, uid, &to))
             .map(|_| true)
             .map_err(|e| e.to_string())
     });
@@ -3103,7 +3103,7 @@ fn woke(
             let current = is_current(store, &snooze.account, &snooze.mailbox, uid_validity)?;
             if current {
                 for uid in uids {
-                    store.remove_message(&snooze.account, &snooze.mailbox, uid)?;
+                    store.remove_moved_message(&snooze.account, &snooze.mailbox, uid, INBOX)?;
                     left.push(uid);
                 }
             }
@@ -3306,7 +3306,7 @@ fn restored(
                 let current = is_current(store, &account, &mailbox, uid_validity)?;
                 if current {
                     for uid in uids {
-                        store.remove_message(&account, &mailbox, uid)?;
+                        store.remove_moved_message(&account, &mailbox, uid, &to)?;
                         left.push(uid);
                     }
                 }

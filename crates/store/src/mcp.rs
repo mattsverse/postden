@@ -1,6 +1,6 @@
 //! Device-local permissions shared by Settings and the read-only MCP process.
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
 
 use crate::{Result, Store};
@@ -11,6 +11,9 @@ pub enum Permission {
     List,
     Search,
     Get,
+    Receive,
+    Flagged,
+    Moved,
     Subject,
     Date,
     Sender,
@@ -20,7 +23,14 @@ pub enum Permission {
 }
 
 impl Permission {
-    pub const ACTIONS: [Self; 3] = [Self::List, Self::Search, Self::Get];
+    pub const ACTIONS: [Self; 6] = [
+        Self::List,
+        Self::Search,
+        Self::Get,
+        Self::Receive,
+        Self::Flagged,
+        Self::Moved,
+    ];
     pub const FIELDS: [Self; 6] = [
         Self::Subject,
         Self::Date,
@@ -37,6 +47,9 @@ impl Permission {
             Self::List => "list_messages",
             Self::Search => "search_messages",
             Self::Get => "get_message",
+            Self::Receive => "message.received",
+            Self::Flagged => "message.flagged",
+            Self::Moved => "message.moved",
             Self::Subject => "subject",
             Self::Date => "date",
             Self::Sender => "sender",
@@ -121,5 +134,69 @@ pub fn set_mailbox(store: &Store, mailbox: &Mailbox, allow: bool) -> Result<()> 
             params![mailbox.account, mailbox.name],
         )?;
     }
+    Ok(())
+}
+
+// Only forward inbox sync calls this, before upserting the batch. Keep opaque
+// positions, never copies of mail. The reader projects fields under live grants.
+pub(super) fn record_arrivals(
+    tx: &Connection,
+    account: &str,
+    mailbox: &str,
+    messages: &[postden_core::message::Envelope],
+) -> Result<()> {
+    let high: Option<u32> = tx
+        .query_row(
+            "SELECT coalesce((SELECT max(uid) FROM messages WHERE account=?1 AND mailbox=?2),0)
+             FROM mcp_mailboxes WHERE account=?1 AND mailbox=?2
+             AND EXISTS (SELECT 1 FROM mcp_permissions WHERE name=?3)
+             AND EXISTS (SELECT 1 FROM mcp_permissions WHERE name=?4)",
+            params![
+                account,
+                mailbox,
+                Permission::Enabled.key(),
+                Permission::Receive.key()
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(high) = high else { return Ok(()) };
+    let mut uids: Vec<_> = messages
+        .iter()
+        .map(|m| m.uid)
+        .filter(|uid| *uid > high)
+        .collect();
+    uids.sort_unstable();
+    let mut insert =
+        tx.prepare("INSERT OR IGNORE INTO mcp_events(kind,account,mailbox,uid) VALUES ('message.received',?1,?2,?3)")?;
+    for uid in uids {
+        insert.execute(params![account, mailbox, uid])?;
+    }
+    Ok(())
+}
+
+// The source row disappears in this transaction. Retain only shared envelope
+// fields for moves, never a body, attachment, Message-ID or stale tool handle.
+pub(super) fn record_move(
+    tx: &Connection,
+    account: &str,
+    mailbox: &str,
+    uid: u32,
+    destination: &str,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO mcp_events(kind,account,mailbox,uid,destination,subject,date,from_name,from_email,to_list)
+         SELECT 'message.moved', account, mailbox, uid, ?4,
+            CASE WHEN 'subject' IN mcp_permissions THEN substr(subject,1,4096) END,
+            CASE WHEN 'date' IN mcp_permissions THEN date END,
+            CASE WHEN 'sender' IN mcp_permissions THEN substr(from_name,1,4096) END,
+            CASE WHEN 'sender' IN mcp_permissions THEN substr(from_email,1,4096) END,
+            CASE WHEN 'to' IN mcp_permissions THEN substr(to_list,1,8192) END
+         FROM messages WHERE account=?1 AND mailbox=?2 AND uid=?3 AND ?2!=?4
+            AND 'enabled' IN mcp_permissions AND 'message.moved' IN mcp_permissions
+            AND EXISTS (SELECT 1 FROM mcp_mailboxes WHERE account=?1 AND mailbox=?2)
+            AND EXISTS (SELECT 1 FROM mcp_mailboxes WHERE account=?1 AND mailbox=?4)",
+        params![account,mailbox,uid,destination],
+    )?;
     Ok(())
 }
