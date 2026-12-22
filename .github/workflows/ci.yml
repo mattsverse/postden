@@ -49,7 +49,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/install-system-deps
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           version: 2026.11.6
           # Python runs the release helper checks (Linux) and bundles the app (macOS).
@@ -71,7 +71,7 @@ jobs:
           esac
       # The default key includes the commit SHA. Keep one baseline per toolchain and dependency
       # set so source-only merges skip repacking the entire target tree. Only main saves it.
-      - uses: jdx/mr-boxington-action@00e19edad7cad5629639829cac4076ef979148eb # v1.7.5
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         id: rust-cache
         env:
           PREFIX: mbx-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml') }}-
