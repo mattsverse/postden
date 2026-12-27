@@ -484,21 +484,11 @@ static ALL_MAIL: Showing = Showing::Everything;
 /// The inbox's name on every server.
 pub(crate) const INBOX: &str = "INBOX";
 
-/// Counts the window's closes and reopenings, so a check started when it closed only acts on that
-/// close. Shared, not in [`Mail`], so the tray's thread bumps it the moment its icon is clicked,
-/// before an update already queued could act on the close.
-static CLOSES: AtomicU64 = AtomicU64::new(0);
-
 /// Counts the checks of an account's edited servers, for [`AccountSettings::checking`].
 static ACCOUNT_CHECKS: AtomicU64 = AtomicU64::new(0);
 
 /// Counts the add-account form's openings, for [`Imports::session`].
 static FORM_OPENINGS: AtomicU64 = AtomicU64::new(0);
-
-/// The window is coming back: what its last close started no longer applies. Any thread.
-pub(crate) fn reopened() {
-    CLOSES.fetch_add(1, Ordering::AcqRel);
-}
 
 /// How a message is answered: a reply to its sender or everyone, or a forward.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7505,37 +7495,19 @@ impl Mail {
     /// started (otherwise the setting wasn't read, and there's no mail to keep checking), and
     /// something brings the window back: the tray icon, or the Dock on macOS.
     pub(crate) fn window_closed(&mut self, tx: &mut Tx) {
-        reopened();
-        let way_back = cfg!(target_os = "macos") || self.tray.is_some();
-        if self.settings.keep_running && self.services.is_ok() && way_back {
-            #[cfg(target_os = "linux")]
-            self.quit_without_tray_host();
-        } else {
+        // A Linux tray can exist without a host, for example on GNOME without an extension.
+        // Until Rune confirms a host, closing must not leave the app inaccessible.
+        let way_back = cfg!(target_os = "macos")
+            || self
+                .tray
+                .as_ref()
+                .is_some_and(|tray| !cfg!(target_os = "linux") || tray.host_shown() == Some(true));
+        if !self.settings.keep_running || self.services.is_err() || !way_back {
             tx.quit();
         }
     }
 
-    /// Quits if no tray host shows the tray icon, as on GNOME without an extension: Rune makes the
-    /// icon either way. Asks off the UI thread, so the window is already gone when it quits, and
-    /// stays if the window came back in the meantime.
-    #[cfg(target_os = "linux")]
-    fn quit_without_tray_host(&self) {
-        let (Ok(services), Some(handle)) = (&self.services, &self.handle) else {
-            return;
-        };
-        let (handle, id) = (handle.clone(), CLOSES.load(Ordering::Acquire));
-        services.mailroom.handle().spawn(async move {
-            if !crate::tray::host_registered().await {
-                handle.update(move |_: &mut Self, tx| {
-                    if CLOSES.load(Ordering::Acquire) == id {
-                        tx.quit();
-                    }
-                });
-            }
-        });
-    }
-
-    /// The tray icon started: closing the window keeps the app running from now on.
+    /// Keep the tray alive so its icon can reopen the window.
     pub(crate) fn attach_tray(&mut self, tray: Tray) {
         self.tray = Some(tray);
     }
@@ -10650,7 +10622,7 @@ mod tests {
     #[test]
     fn arrival_leaves_room_for_the_mailbox_and_autosort() {
         for (window, sidebar) in [(1040.0, 260.0), (720.0, 260.0), (720.0, 420.0)] {
-            let (_dir, mut s) = synced("arrival-layout", &[]);
+            let (_dir, mut s) = synced(&format!("arrival-layout-{window}-{sidebar}"), &[]);
             autosorting_to_receipts(&mut s, Role::Other);
             s.sidebar.set_width(sidebar);
             s.showing = Showing::Mailbox {

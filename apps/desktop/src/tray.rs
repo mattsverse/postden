@@ -35,38 +35,12 @@ fn start(handle: AppHandle<Mail>) -> Option<Tray> {
         .icon_name(crate::APP_ID)
         .menu(menu);
     Tray::new(spec, move |event| match event {
-        TrayEvent::Activate { token } => {
-            crate::state::reopened();
-            handle.activate(token.unwrap_or_default());
-        }
-        TrayEvent::Menu(id) if id == OPEN => {
-            crate::state::reopened();
-            handle.open();
-        }
+        TrayEvent::Activate { token } => handle.activate(token.unwrap_or_default()),
+        TrayEvent::Menu(id) if id == OPEN => handle.open(),
         TrayEvent::Menu(id) if id == QUIT => handle.quit(),
         _ => {}
     })
     .ok()
-}
-
-/// Whether a tray host shows tray icons: Rune makes the icon either way, and GNOME has no host
-/// without an extension. Asks the session bus's `StatusNotifierWatcher`; no watcher, no answer
-/// within a second, or any other failure counts as no host.
-#[cfg(target_os = "linux")]
-pub(crate) async fn host_registered() -> bool {
-    const WATCHER: &str = "org.kde.StatusNotifierWatcher";
-
-    let ask = async {
-        let bus = zbus::Connection::session().await?;
-        let watcher = zbus::Proxy::new(&bus, WATCHER, "/StatusNotifierWatcher", WATCHER).await?;
-        watcher
-            .get_property::<bool>("IsStatusNotifierHostRegistered")
-            .await
-    };
-    matches!(
-        tokio::time::timeout(std::time::Duration::from_secs(1), ask).await,
-        Ok(Ok(true))
-    )
 }
 
 /// The app icon as RGBA pixels, decoded from the PNG the Linux packages install.
