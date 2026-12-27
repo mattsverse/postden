@@ -116,7 +116,6 @@ fn clicked(target: Target) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(handle) = clicks.as_ref() {
-        crate::state::reopened();
         handle.update(move |s: &mut Mail, _| s.notification_clicked(&target));
     }
 }

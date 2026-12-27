@@ -18,10 +18,10 @@ postden-app.workspace = true
 postden-html.workspace = true
 postden-update.workspace = true
 postden-transfer.workspace = true
-# `native-file-dialog`: picking a signature's images.
-rune = { workspace = true, features = ["native-file-dialog"] }
+# Debug builds parse headless commands such as --tree through Rune’s devtools.
+rune = { workspace = true, features = ["devtools", "native-file-dialog"] }
 # `markdown` draws HTML mail, converted to Markdown.
-rune-kit = { workspace = true, features = ["markdown"] }
+rune-kit = { workspace = true, features = ["markdown", "menu", "shell-layout"] }
 rune-notify.workspace = true
 jiff.workspace = true
 png.workspace = true

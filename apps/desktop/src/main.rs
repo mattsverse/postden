@@ -102,9 +102,8 @@ fn desktop() {
 }
 
 /// The window comes back (the Dock icon, or launching Postden again). On Linux that also brings
-/// it to the front, as Windows and macOS do; Rune's default there only shows a hidden window.
+/// it to the front even when the launcher supplied no activation token.
 fn on_reopen(s: &mut Mail, _visible: bool, _: &mut Tx) -> bool {
-    state::reopened();
     cfg!(target_os = "linux") && s.bring_forward()
 }
 
