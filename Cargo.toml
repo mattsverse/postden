@@ -72,7 +72,7 @@ jiff = { version = "1", default-features = false, features = ["std", "tz-system"
 keyring-core = "1"
 apple-native-keyring-store = "1"
 windows-native-keyring-store = "1"
-zbus-secret-service-keyring-store = "1"
+zbus-secret-service-keyring-store = "2"
 
 # ui
 # The tray icon's pixels, decoded from the app icon's PNG.
